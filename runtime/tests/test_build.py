@@ -2,6 +2,7 @@ from __future__ import annotations
 import hashlib, io, json, os, pathlib, struct, sys, tarfile, tempfile, unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from buildlib import LOCK, check_digest, elf, extract, member_path, pack
+from native_build import patch_android_ashmem_string_header
 
 class BuildTests(unittest.TestCase):
     def test_lock_pins_supported_architectures(self):
@@ -21,6 +22,27 @@ class BuildTests(unittest.TestCase):
         self.assertIn('#define _PATH_TMP "/tmp/"', header)
         self.assertIn('"-include", shmem_android_paths', native)
         self.assertIn("private rootfs", header)
+
+    def test_proot_ashmem_source_gets_string_header_idempotently(self):
+        with tempfile.TemporaryDirectory() as directory:
+            proot = pathlib.Path(directory)
+            source = proot / "src/extension/ashmem_memfd/ashmem_memfd.c"
+            source.parent.mkdir(parents=True)
+            source.write_text("#include <stdlib.h>\n#include <signal.h>\n")
+            patch_android_ashmem_string_header(proot)
+            expected = "#include <stdlib.h>\n#include <string.h>\n#include <signal.h>\n"
+            self.assertEqual(source.read_text(), expected)
+            patch_android_ashmem_string_header(proot)
+            self.assertEqual(source.read_text(), expected)
+
+    def test_proot_ashmem_source_patch_requires_known_anchor(self):
+        with tempfile.TemporaryDirectory() as directory:
+            proot = pathlib.Path(directory)
+            source = proot / "src/extension/ashmem_memfd/ashmem_memfd.c"
+            source.parent.mkdir(parents=True)
+            source.write_text("#include <stdlib.h>\n#include <stdlib.h>\n")
+            with self.assertRaisesRegex(RuntimeError, "PROOT_ASHMEM_HEADER_PATCH_FAILED"):
+                patch_android_ashmem_string_header(proot)
 
     def test_checksum_rejects_changed_bytes(self):
         with tempfile.TemporaryDirectory() as directory:

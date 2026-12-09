@@ -4,6 +4,17 @@ import json, os, pathlib, platform, re, shlex, shutil, subprocess
 from buildlib import ROOT, LOCK, EPOCH, elf, extract, fetch, fresh, log, run, write
 
 
+def patch_android_ashmem_string_header(proot):
+    source_path = proot / "src/extension/ashmem_memfd/ashmem_memfd.c"
+    source = source_path.read_text()
+    if "#include <string.h>" in source.splitlines():
+        return
+    anchor = "#include <stdlib.h>\n"
+    if source.count(anchor) != 1:
+        raise RuntimeError("PROOT_ASHMEM_HEADER_PATCH_FAILED: expected one stdlib include")
+    source_path.write_text(source.replace(anchor, anchor + "#include <string.h>\n", 1))
+
+
 def build_native(args, cache, work):
     abi = LOCK["abis"][args.abi]
     ndk = pathlib.Path(args.ndk or os.environ.get("ANDROID_NDK_HOME", ""))
@@ -25,6 +36,7 @@ def build_native(args, cache, work):
     shmem = native / "shmem"
     for name, path in [("proot", proot), ("talloc", talloc), ("shmem", shmem)]:
         extract(fetch(LOCK[name], cache, args.offline), path, strip=1)
+    patch_android_ashmem_string_header(proot)
     # Fixed ABI capabilities, never configure by executing target programs.
     shutil.copy2(ROOT / "runtime/talloc-android-replace.h", prefix / "include/replace.h")
     shutil.copy2(talloc / "talloc.h", prefix / "include/talloc.h")
