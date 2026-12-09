@@ -63,6 +63,17 @@ class PackageSourceTests(unittest.TestCase):
             self.put(path)
         self.assertEqual(set(), self.selected())
 
+    def test_keeps_runtime_recipes_but_never_embedded_binaries_or_staging(self):
+        keep = ['runtime/lock/sources.json', 'runtime/NOTICE.md', 'scripts/runtime-build.py']
+        omit = ['runtime/.cache/claude.tar.gz', 'runtime/.work/rootfs/etc/passwd',
+                'runtime/out/arm64-v8a/assets/bootstrap/runtime.tar.gz',
+                'apps/mobile/android/app/src/main/assets/bootstrap/manifest.json',
+                'apps/mobile/android/app/src/main/assets/bootstrap/runtime.tar.gz',
+                'apps/mobile/android/app/src/main/jniLibs/arm64-v8a/libccg_proot.so']
+        for path in keep + omit:
+            self.put(path)
+        self.assertEqual(set(keep), self.selected())
+
     def run_pack(self, output):
         with patch('sys.argv', ['package-source.py', '--output', str(output)]), contextlib.redirect_stdout(io.StringIO()):
             pack.main()

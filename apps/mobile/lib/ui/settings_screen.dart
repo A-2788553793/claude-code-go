@@ -10,6 +10,7 @@ import '../localization.dart';
 import '../models.dart';
 import '../theme.dart';
 import '../workspace_controller.dart';
+import 'runtime_setup_card.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key, required this.controller});
@@ -24,8 +25,13 @@ class _SettingsScreenState extends State<SettingsScreen>
   final Map<String, TextEditingController> fields = {};
   final Set<String> visibleSecrets = {};
   late String profileId;
+  late ConnectionProfile loadedProfile;
+  bool managedModeEdited = false;
   String authType = 'api-key', permissionMode = 'default';
-  bool saving = false;
+  bool saving = false,
+      advanced = false,
+      managedRuntime = false,
+      autoStartRuntime = false;
   WorkspaceController get c => widget.controller;
   @override
   void initState() {
@@ -36,13 +42,18 @@ class _SettingsScreenState extends State<SettingsScreen>
 
   void _load(ConnectionProfile p) {
     profileId = p.id;
+    loadedProfile = p;
+    managedModeEdited = false;
+    managedRuntime = p.managedRuntime;
+    autoStartRuntime = p.autoStartRuntime;
+    advanced = !p.managedRuntime && p.bridgeToken.isNotEmpty;
     authType = p.authType;
     permissionMode = p.permissionMode;
     final data = {
       ...p.toPublicJson(),
       'bridgeToken': p.bridgeToken,
       'credential': p.credential,
-      'phoneToken': p.phoneToken.isEmpty ? _token() : p.phoneToken,
+      'phoneToken': p.phoneToken,
     };
     for (final key in [
       'name',
@@ -70,11 +81,29 @@ class _SettingsScreenState extends State<SettingsScreen>
   }
 
   String value(String key) => fields[key]!.text.trim();
+  bool get effectiveManagedRuntime =>
+      !managedModeEdited && profileId == c.profile.id
+      ? c.profile.managedRuntime
+      : managedRuntime;
+
+  String _preserveRuntimeValue(String key, String original, String current) =>
+      profileId == c.profile.id && value(key) == original
+      ? current
+      : value(key);
+
   ConnectionProfile _profile() => ConnectionProfile(
     id: profileId,
     name: value('name'),
-    bridgeUrl: value('bridgeUrl'),
-    bridgeToken: value('bridgeToken'),
+    bridgeUrl: _preserveRuntimeValue(
+      'bridgeUrl',
+      loadedProfile.bridgeUrl,
+      c.profile.bridgeUrl,
+    ),
+    bridgeToken: _preserveRuntimeValue(
+      'bridgeToken',
+      loadedProfile.bridgeToken,
+      c.profile.bridgeToken,
+    ),
     baseUrl: value('baseUrl'),
     authType: authType,
     credential: value('credential'),
@@ -86,10 +115,20 @@ class _SettingsScreenState extends State<SettingsScreen>
     bridgePath: value('bridgePath'),
     nodePath: value('nodePath'),
     prootPath: value('prootPath'),
-    phoneToken: value('phoneToken'),
+    phoneToken: _preserveRuntimeValue(
+      'phoneToken',
+      loadedProfile.phoneToken,
+      c.profile.phoneToken,
+    ),
+    managedRuntime: effectiveManagedRuntime,
+    autoStartRuntime:
+        effectiveManagedRuntime &&
+        (profileId == c.profile.id
+            ? c.profile.autoStartRuntime
+            : autoStartRuntime),
   );
   Future<bool> _save({bool connect = false}) async {
-    if (!form.currentState!.validate()) return false;
+    if (c.managedBusy || saving || !form.currentState!.validate()) return false;
     setState(() => saving = true);
     try {
       await c.saveProfile(_profile());
@@ -143,7 +182,7 @@ class _SettingsScreenState extends State<SettingsScreen>
         title: Text(tr(context, 'Settings')),
         actions: [
           TextButton(
-            onPressed: saving ? null : () => _save(),
+            onPressed: saving || c.managedBusy ? null : () => _save(),
             child: Text(tr(context, 'Save')),
           ),
           const SizedBox(width: 8),
@@ -211,7 +250,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                               ),
                             )
                             .toList(),
-                        onChanged: saving
+                        onChanged: saving || c.managedBusy
                             ? null
                             : (id) async {
                                 if (id == null) return;
@@ -226,7 +265,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                     const SizedBox(width: 8),
                     IconButton.filledTonal(
                       tooltip: tr(context, 'New profile'),
-                      onPressed: saving
+                      onPressed: saving || c.managedBusy
                           ? null
                           : () => setState(() {
                               _load(
@@ -244,37 +283,79 @@ class _SettingsScreenState extends State<SettingsScreen>
                 ),
                 const SizedBox(height: 14),
                 _field('name', tr(context, 'Profile name'), required: true),
-                _section(
-                  tr(context, 'CONNECTION'),
-                  tr(
-                    context,
-                    'The bridge must already be running, or start it below.',
+                if (!advanced || effectiveManagedRuntime)
+                  RuntimeSetupCard(
+                    controller: c,
+                    onInstall: () async {
+                      if (!await _save()) return;
+                      await c.installAndStartManagedRuntime();
+                      if (mounted) setState(() => _load(c.profile));
+                    },
                   ),
-                ),
-                _field(
-                  'bridgeUrl',
-                  tr(context, 'Bridge URL'),
-                  hint: 'http://127.0.0.1:8765',
-                  url: true,
-                ),
-                _field(
-                  'bridgeToken',
-                  tr(context, 'Bridge token'),
-                  secret: true,
-                  required: true,
-                  generate: true,
-                ),
-                Text(
-                  tr(
-                    context,
-                    'Tokens are sent in Authorization headers, never URL query strings.',
+                SwitchListTile.adaptive(
+                  key: const ValueKey('advanced-settings'),
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(
+                    tr(context, 'Advanced connection and runtime settings'),
                   ),
-                  style: const TextStyle(
-                    fontSize: 12,
-                    color: GoColors.muted,
-                    height: 1.5,
+                  subtitle: Text(
+                    tr(
+                      context,
+                      'Remote Bridge or an existing manual installation',
+                    ),
                   ),
+                  value: advanced,
+                  onChanged: c.managedBusy
+                      ? null
+                      : (value) => setState(() => advanced = value),
                 ),
+                if (advanced) ...[
+                  if (c.bootstrap.ready || c.profile.managedRuntime)
+                    SwitchListTile.adaptive(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(
+                        tr(context, 'Use built-in runtime for this profile'),
+                      ),
+                      value: effectiveManagedRuntime,
+                      onChanged: c.managedBusy
+                          ? null
+                          : (value) => setState(() {
+                              managedModeEdited = true;
+                              managedRuntime = value;
+                            }),
+                    ),
+                  _section(
+                    tr(context, 'CONNECTION'),
+                    tr(
+                      context,
+                      'The bridge must already be running, or start it below.',
+                    ),
+                  ),
+                  _field(
+                    'bridgeUrl',
+                    tr(context, 'Bridge URL'),
+                    hint: 'http://127.0.0.1:8765',
+                    url: true,
+                  ),
+                  _field(
+                    'bridgeToken',
+                    tr(context, 'Bridge token'),
+                    secret: true,
+                    required: true,
+                    generate: true,
+                  ),
+                  Text(
+                    tr(
+                      context,
+                      'Tokens are sent in Authorization headers, never URL query strings.',
+                    ),
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: GoColors.muted,
+                      height: 1.5,
+                    ),
+                  ),
+                ],
                 _section(
                   tr(context, 'MODEL & RELAY'),
                   tr(
@@ -285,6 +366,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                 _field(
                   'baseUrl',
                   tr(context, 'Anthropic-compatible base URL'),
+                  hint: 'https://api.anthropic.com',
                   url: true,
                 ),
                 Padding(
@@ -349,21 +431,31 @@ class _SettingsScreenState extends State<SettingsScreen>
                         setState(() => permissionMode = value!),
                   ),
                 ),
-                _field(
-                  'claudeExecutable',
-                  tr(context, 'Claude executable (optional)'),
-                  hint: '/usr/local/bin/claude',
-                ),
+                if (advanced) ...[
+                  _field(
+                    'claudeExecutable',
+                    tr(context, 'Claude executable (optional)'),
+                    hint: '/usr/local/bin/claude',
+                  ),
+                ],
                 const SizedBox(height: 4),
                 FilledButton.icon(
-                  onPressed: saving || c.busy
+                  onPressed: saving || c.busy || c.managedBusy
                       ? null
-                      : () => _save(connect: true),
+                      : () => _save(
+                          connect:
+                              !c.needsLocalSetup || c.profile.managedRuntime,
+                        ),
                   icon: const Icon(Icons.link),
                   label: Text(
                     saving
                         ? tr(context, 'Saving…')
-                        : tr(context, 'Save & connect'),
+                        : tr(
+                            context,
+                            c.needsLocalSetup && !c.profile.managedRuntime
+                                ? 'Save model settings'
+                                : 'Save & connect',
+                          ),
                   ),
                 ),
                 _section(
@@ -413,118 +505,127 @@ class _SettingsScreenState extends State<SettingsScreen>
                     label: Text(tr(context, 'Refresh capabilities')),
                   ),
                 ),
-                _section(
-                  tr(context, 'LOCAL RUNTIME'),
-                  tr(
-                    context,
-                    'Use an existing Ubuntu / PRoot installation. No runtime or Claude binary is silently downloaded.',
+                if (advanced) ...[
+                  _section(
+                    tr(context, 'LOCAL RUNTIME'),
+                    tr(
+                      context,
+                      'Use an existing Ubuntu / PRoot installation. No runtime or Claude binary is silently downloaded.',
+                    ),
                   ),
-                ),
-                _field(
-                  'phoneToken',
-                  tr(context, 'Phone RPC token'),
-                  secret: true,
-                  required: true,
-                  generate: true,
-                ),
-                _field(
-                  'rootfsPath',
-                  tr(context, 'Ubuntu rootfs path (optional)'),
-                  hint: '/data/user/0/…/ubuntu',
-                ),
-                _field(
-                  'bridgePath',
-                  tr(context, 'Compiled bridge entry path'),
-                  hint: '/workspace/packages/bridge/dist/main.js',
-                ),
-                _field(
-                  'nodePath',
-                  tr(context, 'Node executable (optional)'),
-                  hint: '/usr/bin/node',
-                ),
-                _field('prootPath', tr(context, 'PRoot executable (optional)')),
-                Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: GoColors.panel,
-                    borderRadius: BorderRadius.circular(12),
+                  _field(
+                    'phoneToken',
+                    tr(context, 'Phone RPC token'),
+                    secret: true,
+                    required: true,
+                    generate: true,
                   ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Icon(
-                            Icons.circle,
-                            size: 8,
-                            color: c.runtime['running'] == true
-                                ? GoColors.green
-                                : GoColors.muted,
-                          ),
-                          const SizedBox(width: 8),
+                  _field(
+                    'rootfsPath',
+                    tr(context, 'Ubuntu rootfs path (optional)'),
+                    hint: '/data/user/0/…/ubuntu',
+                  ),
+                  _field(
+                    'bridgePath',
+                    tr(context, 'Compiled bridge entry path'),
+                    hint: '/workspace/packages/bridge/dist/main.js',
+                  ),
+                  _field(
+                    'nodePath',
+                    tr(context, 'Node executable (optional)'),
+                    hint: '/usr/bin/node',
+                  ),
+                  _field(
+                    'prootPath',
+                    tr(context, 'PRoot executable (optional)'),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: GoColors.panel,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(
+                              Icons.circle,
+                              size: 8,
+                              color: c.runtime['healthy'] == true
+                                  ? GoColors.green
+                                  : GoColors.muted,
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              c.runtime['healthy'] == true
+                                  ? tr(context, 'Runtime ready')
+                                  : c.runtime['running'] == true
+                                  ? tr(context, 'Runtime starting')
+                                  : tr(context, 'Runtime stopped'),
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                        if (c.runtime['message'] is String) ...[
+                          const SizedBox(height: 8),
                           Text(
-                            c.runtime['running'] == true
-                                ? tr(context, 'Runtime running')
-                                : tr(context, 'Runtime stopped'),
-                            style: const TextStyle(fontWeight: FontWeight.w600),
+                            tr(context, c.runtime['message'] as String),
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: GoColors.muted,
+                              height: 1.5,
+                            ),
                           ),
                         ],
-                      ),
-                      if (c.runtime['message'] is String) ...[
-                        const SizedBox(height: 8),
-                        Text(
-                          tr(context, c.runtime['message'] as String),
-                          style: const TextStyle(
-                            fontSize: 12,
-                            color: GoColors.muted,
-                            height: 1.5,
-                          ),
-                        ),
                       ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
+                    children: [
+                      FilledButton.tonalIcon(
+                        onPressed: c.busy || saving || c.managedBusy
+                            ? null
+                            : () async {
+                                if (await _save()) await c.startLocalRuntime();
+                              },
+                        icon: const Icon(Icons.play_arrow),
+                        label: Text(tr(context, 'Start phone RPC + runtime')),
+                      ),
+                      OutlinedButton(
+                        onPressed: c.busy || c.managedBusy
+                            ? null
+                            : () => c.nativeAction('stopRuntime'),
+                        child: Text(tr(context, 'Stop runtime')),
+                      ),
+                      OutlinedButton(
+                        onPressed: c.busy || saving || c.managedBusy
+                            ? null
+                            : () async {
+                                if (await _save()) {
+                                  await c.nativeAction('startPhoneRpc', {
+                                    'token': c.profile.phoneToken,
+                                    'port': 8766,
+                                  });
+                                }
+                              },
+                        child: Text(tr(context, 'Start phone RPC only')),
+                      ),
+                      TextButton(
+                        onPressed: c.busy || c.managedBusy
+                            ? null
+                            : () => c.nativeAction('stopPhoneRpc'),
+                        child: Text(tr(context, 'Stop phone RPC')),
+                      ),
                     ],
                   ),
-                ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 10,
-                  children: [
-                    FilledButton.tonalIcon(
-                      onPressed: c.busy || saving
-                          ? null
-                          : () async {
-                              if (await _save()) await c.startLocalRuntime();
-                            },
-                      icon: const Icon(Icons.play_arrow),
-                      label: Text(tr(context, 'Start phone RPC + runtime')),
-                    ),
-                    OutlinedButton(
-                      onPressed: c.busy
-                          ? null
-                          : () => c.nativeAction('stopRuntime'),
-                      child: Text(tr(context, 'Stop runtime')),
-                    ),
-                    OutlinedButton(
-                      onPressed: c.busy || saving
-                          ? null
-                          : () async {
-                              if (await _save()) {
-                                await c.nativeAction('startPhoneRpc', {
-                                  'token': c.profile.phoneToken,
-                                  'port': 8766,
-                                });
-                              }
-                            },
-                      child: Text(tr(context, 'Start phone RPC only')),
-                    ),
-                    TextButton(
-                      onPressed: c.busy
-                          ? null
-                          : () => c.nativeAction('stopPhoneRpc'),
-                      child: Text(tr(context, 'Stop phone RPC')),
-                    ),
-                  ],
-                ),
+                ],
                 if (c.error != null)
                   Padding(
                     padding: const EdgeInsets.only(top: 16),
@@ -547,7 +648,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                 Text(
                   tr(
                     context,
-                    'Independent client · protocol v1 · 0.1.0\nNative capabilities and model compatibility require device verification.',
+                    'Independent client · protocol v1 · 0.2.0\nIncludes an offline runtime. Native capabilities and model compatibility require device verification.',
                   ),
                   style: const TextStyle(
                     fontSize: 12,
@@ -647,7 +748,7 @@ class _SettingsScreenState extends State<SettingsScreen>
         if (required && value.isEmpty) {
           return tr(context, 'Enter {label}', {'label': label});
         }
-        if (url) {
+        if (url && !(key == 'baseUrl' && value.isEmpty)) {
           final uri = Uri.tryParse(value);
           if (uri == null ||
               !['http', 'https'].contains(uri.scheme) ||

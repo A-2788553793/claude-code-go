@@ -20,10 +20,13 @@ object NativeHub {
     @Volatile private var phoneToken: String? = null
     lateinit var privileges: PrivilegedChannels
         private set
+    lateinit var installer: RuntimeInstaller
+        private set
     fun initialize(context: Context) {
         if (::app.isInitialized) return
         app = context.applicationContext
         privileges = PrivilegedChannels(app)
+        installer = RuntimeInstaller(app)
     }
     fun emit(type: String, data: Map<String, Any?>) { main.post { eventSink?.success(mapOf("type" to type, "payload" to data)) } }
     fun capabilities(): Map<String, Any?> = mapOf(

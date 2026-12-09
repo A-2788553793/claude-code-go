@@ -27,9 +27,15 @@ GET /v1/sessions/:id/terminal creates/reuses node-pty lease in CLI mode. Client 
 MethodChannel `dev.claudecodego/native`; EventChannel `dev.claudecodego/events`. Methods:
 - capabilities -> {accessibility:boolean,screenshot:boolean,shizuku:boolean,root:boolean,androidApi:int,platform:string}
 - openAccessibilitySettings / requestShizuku / requestRoot / requestScreenCapture -> status map
-- startRuntime({rootfsPath?,bridgePath?,bridgeToken,port?,nodePath?,prootPath?,phoneRpcToken?,phoneRpcPort?}) -> status map; existing Ubuntu/PRoot may be configured, bundled downloader is not assumed.
+- startRuntime({rootfsPath?,bridgePath?,bridgeToken,port?,nodePath?,prootPath?,phoneRpcToken?,phoneRpcPort?}) -> status map. Legacy/manual host configuration; regular users use the bundled offline installer and startManagedRuntime.
 - stopRuntime -> status map
-- runtimeStatus -> {running:boolean,message?:string,rpcPort?:int}
+- runtimeStatus -> {running:boolean,state:string,healthy:boolean,message?:string,rpcPort?:int,bootstrap:BootstrapStatus}. running means the actual Bridge child, not a Phone RPC-only service; healthy is true only after authenticated /v1/health ok.
+- runtimeInstallStatus -> {bootstrap:BootstrapStatus}. Read-only query; does not start or install anything.
+- installManagedRuntime -> {bootstrap:BootstrapStatus}. Starts an app-owned foreground offline installation worker and returns immediately; state/progress arrive via events or status.
+- cancelRuntimeInstall -> {bootstrap:BootstrapStatus}. Cancels installation; never clears persisted HOME/workspace.
+- startManagedRuntime({bridgeToken,phoneRpcToken,port?:8765,phoneRpcPort?:8766}) -> runtime status map. Uses only verified managed paths, starts Phone RPC then Bridge; equivalent requests are idempotent, conflicting live configurations error.
+
+BootstrapStatus: {state:"not_installed"|"checking"|"extracting"|"verifying"|"ready"|"cancelled"|"error",phase:string,message:string,progress:number,bytes:number,totalBytes:number,archiveBytes?:number,unpackedBytes?:number,requiredBytes?:number,availableBytes?:number,installedVersion?:string,errorCode?:string}. progress is in [0,1] for the reported phase; readiness is determined by state, not by progress alone. EventChannel envelopes remain {type,payload}; type="bootstrap" carries BootstrapStatus directly, type="runtime" carries the service status map. App public profiles add managedRuntime/autoStartRuntime (legacy default false); instance tokens remain in secure storage.
 - startPhoneRpc({token:string,port?:int}) -> {port:int} (default 8766; loopback only)
 - stopPhoneRpc -> {ok:true}
 - execute({method:string,params:object,taskId:string,callId:string}) -> native RPC envelope below.

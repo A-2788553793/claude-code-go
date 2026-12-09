@@ -21,7 +21,12 @@ class MainActivity : FlutterActivity() {
         methods = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.claudecodego/native")
         events = EventChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.claudecodego/events")
         events?.setStreamHandler(object : EventChannel.StreamHandler {
-            override fun onListen(arguments: Any?, sink: EventChannel.EventSink) { NativeHub.eventSink = sink; sink.success(mapOf("type" to "capabilities", "payload" to NativeHub.capabilities())) }
+            override fun onListen(arguments: Any?, sink: EventChannel.EventSink) {
+                NativeHub.eventSink = sink
+                sink.success(mapOf("type" to "capabilities", "payload" to NativeHub.capabilities()))
+                sink.success(mapOf("type" to "bootstrap", "payload" to NativeHub.installer.status()))
+                sink.success(mapOf("type" to "runtime", "payload" to RuntimeService.status()))
+            }
             override fun onCancel(arguments: Any?) { NativeHub.eventSink = null }
         })
         methods?.setMethodCallHandler(::handle)
@@ -34,6 +39,20 @@ class MainActivity : FlutterActivity() {
             when(call.method) {
                 "capabilities" -> result.success(NativeHub.capabilities())
                 "runtimeStatus" -> result.success(RuntimeService.status())
+                "runtimeInstallStatus" -> result.success(mapOf("bootstrap" to NativeHub.installer.status()))
+                "installManagedRuntime" -> {
+                    if (!NativeHub.installer.isInstalling()) {
+                        NativeHub.installer.begin()
+                        try { startForegroundService(Intent(this, RuntimeInstallService::class.java).putExtra("generation", NativeHub.installer.generation())) }
+                        catch (e: Exception) { NativeHub.installer.launchFailed(); throw e }
+                    }
+                    result.success(mapOf("bootstrap" to NativeHub.installer.status()))
+                }
+                "cancelRuntimeInstall" -> result.success(mapOf("bootstrap" to NativeHub.installer.cancel()))
+                "startManagedRuntime" -> {
+                    val config = RuntimeConfig.managed(NativeHub.installer, java.io.File(applicationInfo.nativeLibraryDir), text("bridgeToken"), number("port", 8765))
+                    result.success(RuntimeService.launch(this, config, true, RpcPolicy.token(text("phoneRpcToken")), number("phoneRpcPort", 8766)))
+                }
                 "openAccessibilitySettings" -> { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); result.success(mapOf("state" to "settings_opened")) }
                 "requestScreenCapture" -> result.success(mapOf("state" to if (Build.VERSION.SDK_INT < 30) "unsupported_api_media_projection_not_implemented" else if (PhoneAccessibilityService.current == null) "enable_accessibility" else "accessibility_screenshot_available"))
                 "requestShizuku" -> result.success(NativeHub.privileges.requestShizuku())
@@ -42,10 +61,7 @@ class MainActivity : FlutterActivity() {
                 "stopPhoneRpc" -> { NativeHub.stopRpc(); result.success(mapOf("ok" to true)) }
                 "startRuntime" -> {
                     val config = RuntimeConfig.from(args, filesDir)
-                    if (text("phoneRpcToken").isNotEmpty()) NativeHub.startRpc(text("phoneRpcToken"), number("phoneRpcPort", 8766))
-                    val intent = Intent(this, RuntimeService::class.java).putExtra("config", config.toJson().toString())
-                    startForegroundService(intent)
-                    result.success(mapOf("running" to false, "state" to "starting", "rpcPort" to (NativeHub.rpc?.port ?: 8766)))
+                    result.success(RuntimeService.launch(this, config, false, text("phoneRpcToken").takeIf { it.isNotEmpty() }, number("phoneRpcPort", 8766)))
                 }
                 "stopRuntime" -> { stopService(Intent(this, RuntimeService::class.java)); result.success(mapOf("running" to false, "state" to "stopping")) }
                 "execute" -> worker.execute {

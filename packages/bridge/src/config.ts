@@ -20,16 +20,22 @@ export class ConfigManager {
   readonly mcpPath: string;
   constructor(private stateDir: string, readonly redactor: Redactor, readonly env: NodeJS.ProcessEnv = process.env, mcpPath?: string) {
     this.mcpPath = mcpPath ? resolve(mcpPath) : fileURLToPath(new URL('../../phone-mcp/dist/index.js', import.meta.url));
-    this.profile = profileSchema.parse(existsSync(this.path) ? JSON.parse(readFileSync(this.path, 'utf8')) : {
-      baseUrl: 'https://api.anthropic.com', authType: 'api-key', model: 'claude-sonnet-4-6',
-      ...(env.CLAUDE_EXECUTABLE ? {claudeExecutable: env.CLAUDE_EXECUTABLE} : {}), permissionMode: 'default',
-    });
+    this.profile = this.withDefaultExecutable(profileSchema.parse(existsSync(this.path) ? JSON.parse(readFileSync(this.path, 'utf8')) : {
+      baseUrl: 'https://api.anthropic.com', authType: 'api-key', model: 'claude-sonnet-4-6', permissionMode: 'default',
+    }));
     for (const [key, value] of Object.entries(env)) if (/TOKEN|KEY|SECRET|PASSWORD|CREDENTIAL/i.test(key)) redactor.add(value);
+  }
+  private withDefaultExecutable(profile: Profile): Profile {
+    // Managed APKs ship a native Linux CLI, not the SDK's optional bundled executable.
+    // Keep its installation-provided default when clients update only model credentials.
+    if (profile.claudeExecutable || !this.env.CLAUDE_EXECUTABLE) return profile;
+    return profileSchema.parse({...profile, claudeExecutable: this.env.CLAUDE_EXECUTABLE});
   }
   private get path(): string { return join(this.stateDir, 'profile.json'); }
   publicProfile(): Profile { return {...this.profile}; }
   update(input: ConfigInput): Profile {
-    const {credential, ...settings} = configInputSchema.parse(input);
+    const {credential, ...supplied} = configInputSchema.parse(input);
+    const settings = this.withDefaultExecutable(supplied);
     this.redactor.add(credential);
     mkdirSync(this.stateDir, {recursive: true, mode: 0o700});
     const temp = this.path + '.tmp';

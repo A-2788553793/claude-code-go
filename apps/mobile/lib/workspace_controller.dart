@@ -9,8 +9,13 @@ import 'event_reducer.dart';
 import 'models.dart';
 import 'native_gateway.dart';
 import 'storage.dart';
+import 'runtime_bootstrap.dart';
 
 enum BridgeConnection { disconnected, connecting, connected, reconnecting }
+
+class _ManagedCancelled implements Exception {
+  const _ManagedCancelled();
+}
 
 typedef BridgeFactory = BridgeClient Function(ConnectionProfile profile);
 
@@ -20,9 +25,29 @@ class WorkspaceController extends ChangeNotifier {
     required this.native,
     BridgeFactory? bridgeFactory,
     LanguageStore? languageStore,
+    this.managedStartupTimeout = const Duration(seconds: 60),
+    this.managedInstallTimeout = const Duration(minutes: 20),
+    this.managedPollInterval = const Duration(milliseconds: 500),
   }) : languageStore = languageStore ?? DeviceLanguageStore(),
        _bridgeFactory = bridgeFactory ?? BridgeClient.new;
   final LanguageStore languageStore;
+  final Duration managedStartupTimeout,
+      managedInstallTimeout,
+      managedPollInterval;
+  RuntimeBootstrap bootstrap = const RuntimeBootstrap({});
+  bool managedBusy = false, cancellingInstall = false;
+  bool _installCancelled = false;
+  int _managedGeneration = 0;
+  String? managedDiagnostic;
+  bool get managedStarting => managedBusy && !bootstrap.installing;
+  bool get needsLocalSetup =>
+      profile.managedRuntime ||
+      (profile.bridgeToken.isEmpty &&
+          const [
+            '127.0.0.1',
+            'localhost',
+            '::1',
+          ].contains(Uri.tryParse(profile.bridgeUrl)?.host));
   String _languageCode = 'zh', _persistedLanguageCode = 'zh';
   int _languageGeneration = 0;
   Future<void> _languageWrites = Future<void>.value();
@@ -117,18 +142,23 @@ class WorkspaceController extends ChangeNotifier {
     }
     initialized = true;
     _notify();
-    _nativeSubscription = native.events.listen((event) {
-      runtime = {...runtime, ...event};
-      _notify();
-    }, onError: (Object _) {});
+    _nativeSubscription = native.events.listen(
+      _nativeEvent,
+      onError: (Object _) {},
+    );
     await refreshNative();
-    // Explicit Connect only: no hidden network call on first launch.
+    // Only explicitly enabled managed profiles resume automatically. Remote and
+    // legacy manual profiles still perform no implicit external connection.
+    if (profile.managedRuntime && profile.autoStartRuntime) {
+      await startManagedRuntime();
+    }
   }
 
   Future<void> refreshNative() async {
     try {
       capabilities = await native.invoke('capabilities');
-      runtime = await native.invoke('runtimeStatus');
+      _nativeSnapshot(await native.invoke('runtimeStatus'));
+      _nativeSnapshot(await native.invoke('runtimeInstallStatus'));
     } catch (_) {
       capabilities = {'platform': 'unavailable'};
       runtime = {
@@ -139,15 +169,227 @@ class WorkspaceController extends ChangeNotifier {
     _notify();
   }
 
+  void _nativeEvent(JsonMap event) {
+    final payload = objectMap(event['payload']);
+    switch (event['type']) {
+      case 'bootstrap':
+        bootstrap = RuntimeBootstrap(payload);
+      case 'runtime':
+        _nativeSnapshot(payload);
+      default:
+        return;
+    }
+    _notify();
+  }
+
+  void _nativeSnapshot(JsonMap snapshot) {
+    if (snapshot['bootstrap'] is Map) {
+      bootstrap = RuntimeBootstrap(objectMap(snapshot['bootstrap']));
+    }
+    final state = Map<String, dynamic>.of(snapshot)..remove('bootstrap');
+    if (state.isNotEmpty) {
+      if (state['running'] == false ||
+          state['state'] == 'exited' ||
+          state['state'] == 'error') {
+        state['healthy'] = false;
+        if (profile.managedRuntime && connected) unawaited(disconnect());
+      }
+      runtime = {...runtime, ...state};
+    }
+    _notify();
+  }
+
+  Future<void> setAutoStartRuntime(bool enabled) async {
+    if (managedBusy || !profile.managedRuntime) return;
+    await _guard(() async {
+      await _persistManagedProfile(profile.copyWith(autoStartRuntime: enabled));
+    });
+  }
+
+  Future<void> _persistManagedProfile(ConnectionProfile next) async {
+    final updated = [
+      for (final p in profiles)
+        if (p.id == next.id) next else p,
+    ];
+    await store.save(updated, next.id);
+    profiles = updated;
+    profile = next;
+    _notify();
+  }
+
+  String _newRuntimeToken() {
+    final random = Random.secure();
+    return List.generate(
+      32,
+      (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
+  }
+
+  Future<void> installAndStartManagedRuntime() => _runManaged(install: true);
+  Future<void> startManagedRuntime() => _runManaged(install: false);
+
+  Future<void> cancelRuntimeInstall() async {
+    if (!managedBusy || !bootstrap.installing || cancellingInstall) return;
+    cancellingInstall = true;
+    _installCancelled = true;
+    _notify();
+    try {
+      _nativeSnapshot(await native.invoke('cancelRuntimeInstall'));
+    } catch (e) {
+      error =
+          'Installation cancellation failed. Check runtime status and retry.';
+      managedDiagnostic = _sanitize(e);
+    } finally {
+      cancellingInstall = false;
+      _notify();
+    }
+  }
+
+  void _checkManaged(int generation) {
+    if (_disposed || generation != _managedGeneration || _installCancelled) {
+      throw const _ManagedCancelled();
+    }
+  }
+
+  Future<void> _waitForInstallation(int generation) async {
+    final clock = Stopwatch()..start();
+    while (true) {
+      _checkManaged(generation);
+      if (bootstrap.ready) return;
+      if (bootstrap.state == 'cancelled') throw const _ManagedCancelled();
+      if (bootstrap.state == 'error') {
+        throw const BridgeException(
+          'Runtime installation failed. Retry installation.',
+        );
+      }
+      if (clock.elapsed >= managedInstallTimeout) {
+        throw const BridgeException(
+          'Runtime installation timed out. Retry installation.',
+        );
+      }
+      await Future<void>.delayed(managedPollInterval);
+      _checkManaged(generation);
+      _nativeSnapshot(await native.invoke('runtimeInstallStatus'));
+    }
+  }
+
+  Future<void> _waitForHealthy(int generation) async {
+    final clock = Stopwatch()..start();
+    while (true) {
+      _checkManaged(generation);
+      if (runtime['healthy'] == true) return;
+      if (runtime['state'] == 'error' || runtime['state'] == 'exited') {
+        throw const BridgeException(
+          'Runtime stopped before becoming ready. Retry startup.',
+        );
+      }
+      if (clock.elapsed >= managedStartupTimeout) {
+        throw const BridgeException(
+          'Runtime startup timed out. Check free storage and runtime diagnostics, then retry.',
+        );
+      }
+      await Future<void>.delayed(managedPollInterval);
+      _checkManaged(generation);
+      _nativeSnapshot(await native.invoke('runtimeStatus'));
+    }
+  }
+
+  Future<void> _runManaged({required bool install}) async {
+    if (managedBusy || busy || _disposed) return;
+    final generation = ++_managedGeneration;
+    managedBusy = true;
+    _installCancelled = false;
+    error = null;
+    managedDiagnostic = null;
+    _notify();
+    try {
+      _nativeSnapshot(await native.invoke('runtimeInstallStatus'));
+      _checkManaged(generation);
+      if (!bootstrap.ready) {
+        if (!install) {
+          throw const BridgeException(
+            'The built-in runtime is not installed. Select Install and start.',
+          );
+        }
+        _nativeSnapshot(await native.invoke('installManagedRuntime'));
+        await _waitForInstallation(generation);
+      }
+      _checkManaged(generation);
+      final bridgeToken = profile.bridgeToken.isEmpty
+          ? _newRuntimeToken()
+          : profile.bridgeToken;
+      var phoneToken = profile.phoneToken;
+      if (phoneToken.isEmpty) {
+        do {
+          phoneToken = _newRuntimeToken();
+        } while (phoneToken == bridgeToken);
+      }
+      await _persistManagedProfile(
+        profile.copyWith(
+          managedRuntime: true,
+          autoStartRuntime: profile.managedRuntime
+              ? profile.autoStartRuntime
+              : true,
+          bridgeUrl: 'http://127.0.0.1:8765',
+          bridgeToken: bridgeToken,
+          phoneToken: phoneToken,
+        ),
+      );
+      _checkManaged(generation);
+      _nativeSnapshot(await native.invoke('runtimeStatus'));
+      _checkManaged(generation);
+      if (runtime['running'] != true && runtime['state'] != 'starting') {
+        _nativeSnapshot(
+          await native.invoke('startManagedRuntime', {
+            'bridgeToken': profile.bridgeToken,
+            'phoneRpcToken': profile.phoneToken,
+            'port': 8765,
+            'phoneRpcPort': 8766,
+          }),
+        );
+      }
+      await _waitForHealthy(generation);
+      _checkManaged(generation);
+      // Native health requires authenticated HTTP; connect independently verifies
+      // /v1/health again before configuring the model or creating a socket.
+      await connect();
+    } on _ManagedCancelled {
+      // Cancel does not generate credentials or turn on automatic startup.
+    } catch (e) {
+      if (!_disposed && generation == _managedGeneration) {
+        error = e is BridgeException
+            ? e.message
+            : 'Runtime setup failed. Open diagnostics and retry.';
+        final detail = [
+          bootstrap.errorCode,
+          bootstrap.message,
+          runtime['message'],
+          _sanitize(e),
+        ].where((v) => v != null && v.toString().isNotEmpty).join('\n');
+        managedDiagnostic = _sanitize(detail);
+      }
+    } finally {
+      if (!_disposed && generation == _managedGeneration) {
+        managedBusy = false;
+        _notify();
+      }
+    }
+  }
+
   Future<void> nativeAction(String method, [JsonMap? arguments]) async {
     await _guard(() async {
       final result = await native.invoke(method, arguments);
-      runtime = {...runtime, ...result};
+      _nativeSnapshot(result);
       await refreshNative();
     });
   }
 
-  Future<void> startLocalRuntime() async => _guard(() async {
+  Future<void> startLocalRuntime() async {
+    if (profile.managedRuntime) return startManagedRuntime();
+    await _startManualRuntime();
+  }
+
+  Future<void> _startManualRuntime() async => _guard(() async {
     if (profile.bridgeToken.isEmpty || profile.phoneToken.isEmpty) {
       throw const BridgeException(
         'Save bridge and phone RPC tokens before starting.',
@@ -168,6 +410,7 @@ class WorkspaceController extends ChangeNotifier {
   });
 
   Future<void> saveProfile(ConnectionProfile value) async {
+    if (managedBusy) throw StateError('Wait for runtime setup to finish.');
     await store.save([
       for (final p in profiles)
         if (p.id != value.id) p,
@@ -187,6 +430,7 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   Future<void> selectProfile(ConnectionProfile value) async {
+    if (managedBusy) return;
     await store.save(profiles, value.id);
     await disconnect();
     profile = value;
@@ -197,6 +441,10 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   Future<void> connect() async {
+    if (profile.managedRuntime && runtime['healthy'] != true) {
+      if (!managedBusy) await startManagedRuntime();
+      return;
+    }
     await disconnect();
     final generation = ++_generation;
     connection = BridgeConnection.connecting;
@@ -477,6 +725,7 @@ class WorkspaceController extends ChangeNotifier {
 
   @override
   void dispose() {
+    ++_managedGeneration;
     _disposed = true;
     ++_generation;
     _reconnect?.cancel();

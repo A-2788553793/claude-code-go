@@ -1,79 +1,123 @@
 package dev.claudecodego
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
-import android.content.pm.ServiceInfo
-import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import org.json.JSONObject
+import java.io.File
 import java.util.concurrent.Executors
 
 class RuntimeService : Service() {
     private val worker = Executors.newSingleThreadExecutor()
     @Volatile private var process: Process? = null
     @Volatile private var stopping = false
+    private var started = false
     private var wakeLock: PowerManager.WakeLock? = null
     override fun onCreate() {
-        super.onCreate(); NativeHub.initialize(applicationContext)
-        val manager = getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(NotificationChannel("runtime", "Local development runtime", NotificationManager.IMPORTANCE_LOW))
-        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val stop = PendingIntent.getService(this, 1, Intent(this, RuntimeService::class.java).setAction("stop"), PendingIntent.FLAG_IMMUTABLE)
-        val notification = Notification.Builder(this, "runtime").setContentTitle("Claude Code Go")
-            .setContentText("Local runtime active — tap Stop to end").setSmallIcon(R.drawable.ic_launcher)
-            .setContentIntent(open).addAction(Notification.Action.Builder(null, "Stop", stop).build()).setOngoing(true).build()
-        if (Build.VERSION.SDK_INT >= 34) startForeground(101, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        else startForeground(101, notification)
+        super.onCreate(); serviceActive = true; NativeHub.initialize(applicationContext)
+        RuntimeNotification.foreground(this, 101, "Starting local runtime", "Stop", Intent(this, RuntimeService::class.java).setAction("stop"))
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "stop") { stopSelf(); return START_NOT_STICKY }
+        if (started) return START_NOT_STICKY
         val raw = intent?.getStringExtra("config")
         if (raw == null) { update(false, "stopped", "Restart the runtime explicitly after process recovery"); stopSelf(); return START_NOT_STICKY }
-        if (process?.isAlive == true || state == "starting") return START_NOT_STICKY
-        update(false, "starting", "Launching configured local runtime")
+        started = true
         worker.execute {
+            var drain: Thread? = null
+            var diagnostics: RuntimeDiagnostics? = null
             try {
                 val json = JSONObject(raw)
-                val config = RuntimeConfig.from(NativeHub.jsonToNative(json) as Map<*, *>, filesDir)
-                val builder = ProcessBuilder(config.command()).directory(java.io.File(config.home)).redirectErrorStream(true)
-                val env = builder.environment()
-                env["BRIDGE_TOKEN"] = config.bridgeToken; env["BRIDGE_PORT"] = config.port.toString()
-                env["BRIDGE_HOST"] = "127.0.0.1"
-                env["HOME"] = if (config.rootfsPath != null) "/claude-code-go" else config.home
-                env["BRIDGE_STATE_DIR"] = env["HOME"] + "/state"
-                env["CLAUDE_CONFIG_DIR"] = env["HOME"] + "/claude"
-                if (config.rootfsPath != null) { env["PROOT_TMP_DIR"] = cacheDir.absolutePath; env["PATH"] = "/usr/local/bin:/usr/bin:/bin:/system/bin" }
-                NativeHub.runtimePhoneToken()?.let { env["PHONE_RPC_TOKEN"] = it; env["PHONE_RPC_URL"] = "http://127.0.0.1:${NativeHub.rpc?.port ?: 8766}/rpc" }
+                val config = if (intent?.getBooleanExtra("managed", false) == true) RuntimeConfig.managed(NativeHub.installer, File(applicationInfo.nativeLibraryDir), json.getString("bridgeToken"), json.getInt("port"))
+                    else RuntimeConfig.from(NativeHub.jsonToNative(json) as Map<*, *>, filesDir)
+                networkWarning = config.networkWarning
+                RuntimeHealth.requireFreePort(config.port)
+                if (stopping) return@execute
+                val builder = config.builder(cacheDir.path, NativeHub.runtimePhoneToken(), NativeHub.rpc?.port ?: 8766)
+                val log = RuntimeDiagnostics(builder.environment().filterKeys { Regex("(?i)token|key|secret|password").containsMatchIn(it) }.values.toList())
+                diagnostics = log
                 val child = builder.start(); process = child
                 if (stopping) { child.destroyForcibly(); return@execute }
+                drain = Thread({ log.drain(child.inputStream) }, "runtime-output").apply { isDaemon = true; start() }
                 wakeLock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "claudecodego:runtime").apply { setReferenceCounted(false); acquire(60 * 60 * 1000L) }
-                update(true, "running", "Runtime process started; Bridge health must be checked separately")
-                // Drain output without retaining it: child output may contain credentials or prompts.
-                val drain = Thread { try { child.inputStream.use { input -> val bytes = ByteArray(8192); while (input.read(bytes) >= 0) { /* discard */ } } } catch (_: Exception) {} }.apply { isDaemon = true; start() }
+                update(true, "starting", "Waiting for authenticated Bridge health")
+                val deadline = SystemClock.elapsedRealtime() + 60_000
+                var healthy = false
+                while (!stopping && child.isAlive && SystemClock.elapsedRealtime() < deadline) {
+                    if (RuntimeHealth.check(config.port, config.bridgeToken)) { healthy = true; break }
+                    Thread.sleep(200)
+                }
+                if (stopping) return@execute
+                if (!child.isAlive) {
+                    drain.join(1000)
+                    update(false, "exited", "Runtime exited before Bridge health (" + child.exitValue() + ")", diagnostic = diagnostics.snapshot())
+                    return@execute
+                }
+                if (!healthy) throw NativeFailure("health_timeout", "Authenticated Bridge health did not become ready within 60 seconds")
+                update(true, "running", "Authenticated Bridge is ready" + (networkWarning?.let { "; " + it } ?: ""), true)
+                RuntimeNotification.foreground(this, 101, "Local Bridge is ready", "Stop", Intent(this, RuntimeService::class.java).setAction("stop"))
                 val code = child.waitFor(); drain.join(1000)
-                update(false, if (stopping) "stopped" else "exited", "Runtime process exited ($code)")
-            } catch (e: Exception) { update(false, (e as? NativeFailure)?.code ?: "launch_failed", (e as? NativeFailure)?.message ?: "Runtime launch failed; check executable ABI, paths and Android execution restrictions") }
-            finally { process = null; releaseWakeLock(); stopSelf() }
+                if (!stopping) update(false, "exited", "Runtime process exited ($code)", diagnostic = diagnostics.snapshot())
+            } catch (e: Exception) {
+                if (!stopping) update(false, "error", (e as? NativeFailure)?.message ?: "Runtime launch failed; check packaged ABI and executables", diagnostic = diagnostics?.snapshot(), code = (e as? NativeFailure)?.code ?: "launch_failed")
+            } finally {
+                process?.let { it.destroy(); if (it.isAlive) it.destroyForcibly() }; process = null
+                drain?.join(1000); releaseWakeLock(); stopSelf()
+            }
         }
         return START_NOT_STICKY
     }
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onDestroy() {
-        stopping = true; process?.destroy(); process?.let { if (it.isAlive) it.destroyForcibly() }
-        releaseWakeLock(); worker.shutdownNow(); update(false, "stopped", "Runtime service stopped")
-        super.onDestroy()
+        stopping = true
+        process?.let { it.destroy(); if (it.isAlive) it.destroyForcibly() }
+        NativeHub.stopRpc()
+        releaseWakeLock(); worker.shutdownNow()
+        if (state == "running" || state == "starting" || state == "stopping") update(false, "stopped", "Runtime service stopped")
+        releaseLaunch(); super.onDestroy()
     }
     private fun releaseWakeLock() { wakeLock?.let { if (it.isHeld) it.release() }; wakeLock = null }
     companion object {
+        @Volatile private var serviceActive = false
         @Volatile private var running = false
-        @Volatile private var state = "not_installed"
-        @Volatile private var message = "No bundled Ubuntu/Node runtime. Configure existing runtime paths."
-        private fun update(active: Boolean, next: String, info: String) { running = active; state = next; message = info; NativeHub.emit("runtime", status()) }
-        fun status(): Map<String, Any> = mapOf("running" to running, "state" to state, "message" to message, "rpcPort" to (NativeHub.rpc?.port ?: 8766))
+        @Volatile private var healthy = false
+        @Volatile private var state = "stopped"
+        @Volatile private var message = "Local runtime is stopped"
+        @Volatile private var diagnostic: String? = null
+        @Volatile private var errorCode: String? = null
+        @Volatile private var networkWarning: String? = null
+        private var launchFingerprint: String? = null
+        @Synchronized private fun releaseLaunch() { serviceActive = false; launchFingerprint = null }
+        @Synchronized private fun update(active: Boolean, next: String, info: String, ready: Boolean = false, diagnostic: String? = null, code: String? = null) {
+            running = active; healthy = ready; state = next; message = info; this.diagnostic = diagnostic; errorCode = code
+            NativeHub.emit("runtime", status())
+        }
+        @Synchronized fun launch(context: Context, config: RuntimeConfig, managed: Boolean, phoneToken: String?, phonePort: Int): Map<String, Any?> {
+            phoneToken?.let { RpcPolicy.token(it) }; RpcPolicy.port(phonePort)
+            val identity = config.toJson().apply { remove("networkWarning") }
+            val fingerprint = RpcPolicy.fingerprint("runtime", identity.put("managed", managed)
+                .put("phoneToken", phoneToken ?: NativeHub.runtimePhoneToken()).put("phonePort", if (phoneToken == null) NativeHub.rpc?.port ?: phonePort else phonePort))
+            if (state in setOf("starting", "running")) {
+                if (launchFingerprint == fingerprint) return status()
+                throw NativeFailure("runtime_conflict", "Existing runtime uses a different configuration or token")
+            }
+            if (serviceActive || state == "stopping") throw NativeFailure("runtime_stopping", "Previous runtime is still stopping")
+            RuntimeHealth.requireFreePort(config.port)
+            if (phoneToken != null) {
+                if (phonePort == config.port) throw NativeFailure("invalid_port", "Bridge and phone RPC require distinct ports")
+                NativeHub.startRpc(phoneToken, phonePort)
+            }
+            networkWarning = config.networkWarning
+            launchFingerprint = fingerprint
+            update(false, "starting", "Launching local runtime")
+            try { context.startForegroundService(Intent(context, RuntimeService::class.java).putExtra("config", config.toJson().toString()).putExtra("managed", managed)) }
+            catch (_: Exception) { NativeHub.stopRpc(); launchFingerprint = null; update(false, "error", "Foreground runtime service did not start", code = "service_start_failed"); throw NativeFailure("service_start_failed", "Foreground runtime service did not start") }
+            return status()
+        }
+        fun status(): Map<String, Any?> = mapOf("running" to running, "healthy" to healthy, "state" to state, "message" to message,
+            "rpcPort" to (NativeHub.rpc?.port ?: 8766), "networkWarning" to networkWarning, "diagnostic" to diagnostic, "errorCode" to errorCode, "bootstrap" to NativeHub.installer.status())
     }
 }

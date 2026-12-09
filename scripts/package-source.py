@@ -3,34 +3,50 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 ROOT_FILES = {'README.md', 'LICENSE', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'tsconfig.base.json', '.gitignore', '.env.example'}
-TOP_DIRS = {'apps', 'packages', 'docs', 'scripts', '.github'}
+TOP_DIRS = {'apps', 'packages', 'docs', 'scripts', 'runtime', '.github'}
 SKIP_DIRS = {'node_modules', '.dart_tool', '.gradle', 'build', 'dist', '.state', '.runtime', '.inspection', '.validation', '.git', '__pycache__', '.idea', 'coverage'}
 SKIP_FILES = {'local.properties', 'key.properties', '.env', '.flutter-plugins', '.flutter-plugins-dependencies', '.packages', 'GeneratedPluginRegistrant.java'}
 SECRET_SUFFIXES = {'.jks', '.keystore', '.pem', '.key'}
 ARTIFACT_SUFFIXES = {'.log', '.pyc', '.class', '.apk', '.aab', '.dill', '.snapshot'}
 
+GENERATED_PREFIXES = (
+    ('apps', 'mobile', 'test', 'artifacts'),
+    ('apps', 'mobile', 'android', 'app', 'src', 'main', 'assets', 'bootstrap'),
+    ('apps', 'mobile', 'android', 'app', 'src', 'main', 'jniLibs'),
+    ('runtime', '.cache'), ('runtime', '.work'), ('runtime', 'out'),
+)
+
+def generated(parts):
+    return any(parts[:len(prefix)] == prefix for prefix in GENERATED_PREFIXES)
+
 def source_files():
-    for path in sorted(ROOT.rglob('*')):
-        relative = path.relative_to(ROOT)
-        if not path.is_file() or path.is_symlink():
-            continue
-        if relative.parts[:4] == ('apps', 'mobile', 'test', 'artifacts'):
-            continue
-        if any(part in SKIP_DIRS for part in relative.parts):
-            continue
-        if path.name in SKIP_FILES or path.suffix in SECRET_SUFFIXES | ARTIFACT_SUFFIXES or path.name.startswith('.env.') and path.name != '.env.example':
-            continue
-        if (len(relative.parts) == 1 and path.name in ROOT_FILES) or relative.parts[0] in TOP_DIRS:
-            yield path, relative
+    # Prune generated rootfs/dependency trees instead of traversing gigabytes of build data.
+    for directory, directories, filenames in os.walk(ROOT, followlinks=False):
+        base = Path(directory)
+        relative_dir = base.relative_to(ROOT)
+        directories[:] = sorted(name for name in directories
+            if name not in SKIP_DIRS and not (base / name).is_symlink()
+            and not generated((relative_dir / name).parts)
+            and (relative_dir.parts or name in TOP_DIRS))
+        for name in sorted(filenames):
+            path = base / name
+            relative = path.relative_to(ROOT)
+            if not path.is_file() or path.is_symlink():
+                continue
+            if name in SKIP_FILES or path.suffix in SECRET_SUFFIXES | ARTIFACT_SUFFIXES or name.startswith('.env.') and name != '.env.example':
+                continue
+            if (len(relative.parts) == 1 and name in ROOT_FILES) or relative.parts[0] in TOP_DIRS:
+                yield path, relative
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--output', default='/sdcard/Download/DSH-Go/claude-code-go-source-0.1.0.zip')
+    parser.add_argument('--output', default='/sdcard/Download/DSH-Go/claude-code-go-source-0.2.0.zip')
     args = parser.parse_args()
     output = Path(args.output).expanduser().resolve()
     output.parent.mkdir(parents=True, exist_ok=True)

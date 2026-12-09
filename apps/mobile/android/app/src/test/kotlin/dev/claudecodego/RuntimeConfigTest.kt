@@ -26,8 +26,20 @@ class RuntimeConfigTest {
         val proot = temp.newFile("proot").apply { setExecutable(true) }
         val config = RuntimeConfig.from(mapOf("bridgeToken" to token, "rootfsPath" to root.path, "prootPath" to proot.path, "bridgePath" to "/opt/bridge.mjs"), temp.root)
         assertEquals(proot.path, config.command().first())
+        assertTrue(config.command().contains("--kill-on-exit"))
         assertEquals(listOf("/usr/bin/node", "/opt/bridge.mjs"), config.command().takeLast(2))
         assertTrue(config.command().contains(config.home + ":/claude-code-go"))
+    }
+    @Test fun managedEnvironmentUsesPackagedLoaderAndPersistentWorkspace() {
+        val config = RuntimeConfig("/private/versions/v/rootfs", "/opt/bridge.js", token, 8765, "/opt/node/bin/node", "/native/libccg_proot.so", "/private/runtime", "/native/libccg_loader.so", "/opt/claude/bin/claude", "/private/runtime/workspace")
+        val environment = config.environment("fixture-phone-token-123456", 8766, "/private/cache")
+        assertEquals("/native/libccg_loader.so", environment["PROOT_LOADER"])
+        assertEquals("/private/cache", environment["PROOT_TMP_DIR"])
+        assertEquals("/opt/claude/bin/claude", environment["CLAUDE_EXECUTABLE"])
+        assertEquals("/workspace", environment["BRIDGE_WORKSPACE_ROOT"])
+        assertTrue(environment["PATH"]!!.startsWith("/opt/node/bin:"))
+        assertTrue(config.command().contains("/private/runtime/workspace:/workspace"))
+        assertFalse(config.command().joinToString().contains(token))
     }
     @Test fun guestTraversalIsRejected() {
         val root = temp.newFolder("rootfs")

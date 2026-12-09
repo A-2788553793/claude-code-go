@@ -2,7 +2,18 @@
 
 基于用户架构方案独立实现的 Android Claude Code 工作台。**Desktop 指 App 内图形界面，CLI 指内嵌终端；Root 是独立能力开关。** 此工程不是官方 Anthropic 产品，也没有修改当前 DSH App。
 
-当前定位：**开发版 MVP 源码**。本机测试证据见 [验证记录](docs/validation.md)，逐阶段完成度见 [附件方案对照](docs/plan-coverage.md)；源码已实现、编译通过、中转实测和真机验收分别记录。
+当前定位：**0.2.0 独立运行开发版**。完整 APK 自带本应用专用的离线 Linux/Node/Claude/Bridge 环境，普通用户在 App 内完成安装与启动，不依赖 DSH 或手工终端。源码实现、Linux 测试、Android 模拟器验证和真机验收分开记录于 [验证记录](docs/validation.md)；原方案对照见 [附件方案对照](docs/plan-coverage.md)。
+
+## 普通用户使用
+
+1. 安装完整 ARM64 APK，打开 App 后点击「安装并启动」，等待内置环境校验、解压和验证结束。
+2. 在模型设置中填写服务地址、API Key / Bearer 凭据和模型；使用官方服务时可保留默认地址。
+3. App 自动生成并保存内部 Bridge / Phone RPC 令牌，自动启动后台服务，真实健康检查通过后连接。无需输入 Node、PRoot 或 rootfs 路径，也无需复制 Token。
+4. 已启用受管环境的配置可在 App 重开后自动恢复连接；取消安装或失败时不会冒充安装成功，可在界面查看诊断并重试。
+
+内置环境安装可离线完成；模型请求仍需网络和可用的模型服务凭据。基础对话/编程运行不要求 Root 或 Shizuku；它们仅影响可选的手机控制通道。首次安装会占用一定内部存储，所需及剩余空间以 App 从实际 manifest 计算的数值为准。运行时前台通知用于后台管理，停止服务会断开本机连接。
+
+详细安装事务、更新与测试方式见 [受管运行时说明](docs/runtime-bootstrap.md)。下面的手工命令仅供开发者或已有 Bridge 调试使用。
 
 ## 工程结构
 
@@ -18,6 +29,7 @@ docs/original-plan.md    用户提供的架构方案副本
 
 ## 已实现的开发链路
 
+- 本应用独立离线环境的一键安装、取消/失败恢复、内部令牌自动配置、Bridge 健康检查及受管配置自动恢复。
 - 默认简体中文界面，设置中即时切换中文 / English，语言选择独立保存并在重启后恢复。
 - 流式图形对话、工具/权限卡片、会话列表、只读工作区浏览。
 - xterm 终端、PTY 输入/输出/resize、手机控制键栏。
@@ -80,9 +92,12 @@ pnpm start
 
 ## 3. 构建 Android App
 
-基线 Flutter stable 3.50.2 / Dart 3.14.2、JDK 17 和 Android SDK。Android 最低 API 26 / ARM64。
+基线 Flutter stable 3.50.2 / Dart 3.14.2、JDK 17、Android SDK / NDK 28.2.13676358、Node 24.22.1、pnpm 10.33.1、Python 3、make、g++（交叉构建 ARM64 还需 g++-aarch64-linux-gnu）。Android 最低 API 26，交付目标 ARM64。普通手机的完整 APK 与仅 UI 的开发构建要区分：构建前必须生成 assets/bootstrap 和 JNI 原生执行器。
 
 ```bash
+pnpm install --frozen-lockfile --ignore-scripts
+python3 scripts/runtime-build.py --abi arm64-v8a --ndk "$ANDROID_NDK_HOME"
+python3 scripts/runtime-test.py --manifest apps/mobile/android/app/src/main/assets/bootstrap/manifest.json
 cd apps/mobile
 flutter pub get
 flutter analyze --no-pub
@@ -96,11 +111,13 @@ APK 输出位置：`apps/mobile/build/app/outputs/flutter-apk/app-debug.apk`。�
 
 若 pub.dev 连接缓慢，可先执行 `PUB_HOSTED_URL=https://pub.flutter-io.cn flutter pub get`，依赖就绪后检查与构建加 `--no-pub`，避免重复解析。
 
-App 中配置 Node 可执行文件、Bridge 编译入口、可选 PRoot / Ubuntu rootfs 路径后启动运行时；也可先在自己的现有 Ubuntu 环境手工启动 Bridge。**首版源码不包含一键 Ubuntu/rootfs 下载器或预打包 Linux 运行时。** Android 私有目录隔离意味着独立 App 不能直接借用另一个 App 的私有执行文件；请为本应用准备独立可访问的运行时。
+0.2.0 的正常入口是「安装内置运行环境」：完整 APK 自带受 SHA256 校验的 Ubuntu base、Node、官方 Claude CLI、Bridge、Phone MCP 和目标 glibc node-pty。安装到本 App 私有的版本目录，HOME/工作区与版本隔离；以 APK 安装的 nativeLibraryDir 中的 PRoot/loader 引导，适配 Android 的执行限制。失败或取消只清理本次 staging，不清空用户工作区。
+
+高级设置仍保留已有运行时路径/手工 Bridge 连接；它不是普通用户的必经步骤。Android 私有目录彼此隔离，本应用不借用 DSH 或 Termux 的私有执行文件。卸载 App 会清除其私有工作区、运行环境和本地配置，升级同签名 APK 则保留。
 
 无障碍由用户在系统设置中开启；截图根据系统实际 API 返回能力；Shizuku 与 Root 分别由其管理器授予。PRoot 的模拟 root 身份不是 Android 宿主 Root。动作返回未知状态时先读屏，不自动换通道重复动作。旧控件树的节点 ID 在新一轮树读取后失效。
 
-Android 8–10 的 MediaProjection、专用输入法通道、一键 PRoot/rootfs 分发、SQLite App 缓存迁移与 chroot helper 为后续工作。当前 Bridge 采用原子 JSON 索引 + JSONL 事件，而非 SQLite。旧版截图若缺少能力会返回明确状态，不用空白图冒充成功。
+Android 8–10 的 MediaProjection、专用输入法通道、SQLite App 缓存迁移与 chroot helper 为后续工作。PRoot/rootfs 离线安装已包含在 0.2.0 完整 APK 中。当前 Bridge 采用原子 JSON 索引 + JSONL 事件，而非 SQLite。旧版截图若缺少能力会返回明确状态，不用空白图冒充成功。
 
 ## 5. 本地合成端点验证
 

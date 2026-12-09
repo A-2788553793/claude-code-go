@@ -20,15 +20,30 @@ cd android
 
 Release signing is intentionally not replaced with a debug key. Configure a release keystore in your distribution environment.
 
-## Runtime configuration
+## Offline first-run runtime
 
-Call startPhoneRpc with a separately generated 16+ character token, then startRuntime. MethodChannel is `dev.claudecodego/native` and EventChannel is `dev.claudecodego/events`, as described in [protocol](../../../docs/protocol.md).
+The APK carries `assets/bootstrap/manifest.json`, `assets/bootstrap/runtime.tar.gz`, and ABI-specific `libccg_proot.so` / `libccg_loader.so` in jniLibs. Build preparation produces these assets outside the Android host source; no private-repository URL, shell, DSH process or on-device download is needed. Native executables are extracted by Android into nativeLibraryDir (extractNativeLibs and legacy JNI packaging), not executed from filesDir.
 
-Native execution mode needs an existing Android-compatible executable nodePath and existing host bridgePath. Linux/PRoot mode needs existing host rootfsPath and prootPath; nodePath (default /usr/bin/node) and bridgePath are **absolute guest paths inside that rootfs**. No rootfs, PRoot binary, Node binary, installer, or downloader is bundled. Android executable/SELinux restrictions still apply to configured binaries.
+MethodChannel: `dev.claudecodego/native`; EventChannel: `dev.claudecodego/events`.
 
-The PRoot launch binds /dev, /proc, /sys and this application's private runtime home at /claude-code-go, and inherits the environment. BRIDGE_TOKEN, BRIDGE_PORT, BRIDGE_STATE_DIR, CLAUDE_CONFIG_DIR, PHONE_RPC_TOKEN and PHONE_RPC_URL are injected using ProcessBuilder environment, never command arguments. Optional phoneRpcToken/phoneRpcPort on startRuntime are validated against an already running RPC instance or start that instance. Omit them to inherit the existing instance. Tokens are not persisted by Kotlin or emitted in events.
+- `runtimeInstallStatus` → `{bootstrap: status}`.
+- `installManagedRuntime` starts the foreground install service and immediately returns `{bootstrap: status}`.
+- `cancelRuntimeInstall` requests cancellation; the final state follows extraction cleanup.
+- `startManagedRuntime({bridgeToken, phoneRpcToken, port:8765, phoneRpcPort:8766})` launches only the installed APK-owned runtime.
+- `runtimeStatus` includes running/state/message/rpcPort, healthy, bounded redacted diagnostic, and bootstrap.
+- Bootstrap events retain `{type:"bootstrap",payload:status}`; runtime events retain `{type:"runtime",payload:status}`.
 
-The foreground service is explicitly user-started, non-sticky, and uses a notification with Stop. Process started is distinct from Bridge health: the UI must check the Bridge health endpoint. Child output is drained and discarded to avoid recording credentials. The wakelock is scoped to the child and capped at one hour; later Android suspension is possible. Stop destroys the immediate child; PRoot descendants, OEM background policy, and full process-tree shutdown require device validation.
+Bootstrap states: not_installed/checking/extracting/verifying/ready/cancelled/error. Progress includes phase/message/progress/bytes/totalBytes and optional errorCode/installedVersion/availableBytes, plus archiveBytes/unpackedBytes/requiredBytes. Manifest schemaVersion=1, ABI arm64-v8a or x86_64; archive is a gzip tar of Linux root contents, without a rootfs prefix. SHA-256 and byte size are checked before extraction. PAX/GNU long paths, regular files, directories, sparse files, hardlinks and guest absolute symlinks are supported. Tar traversal, symlink-parent writes, escaping hardlinks, duplicate files and special device/FIFO members are rejected. File mode restoration strips setuid/setgid bits.
+
+Installation uses `filesDir/managed-runtime/staging/<id>`, then atomic version commit and active pointer replacement. Interrupted staging is detected at startup and removed on the next explicit install in a worker, not on the Activity UI thread. Previous versions are retained. Home reuses `filesDir/runtime` at guest /claude-code-go; its workspace subdirectory persists at guest /workspace. Reinstall and upgrades do not erase profiles or workspace.
+
+Runtime starts PRoot from nativeLibraryDir, binds /dev,/proc,/sys, home and workspace, sets PROOT_LOADER and PROOT_TMP_DIR, puts /opt/node/bin first on PATH, and supplies CLAUDE_EXECUTABLE from manifest. Android ConnectivityManager supplies current network/VPN DNS into a separate atomic home/resolv.conf; PRoot binds it over the safely resolved guest /etc/resolv.conf target. Missing Android DNS uses an explicit public fallback and reports networkWarning in runtime status. BRIDGE_TOKEN/PHONE_RPC_TOKEN are environment-only, never argv, persisted native status, logcat, or event values. Repeating a start with the same complete configuration and tokens returns current starting/running status; changing them returns runtime_conflict. The service is non-sticky: no implicit credential/session replay after process death.
+
+Only successful authenticated HTTP `GET /v1/health` with `{ok:true}` sets healthy=true. A spawned process remains starting until then; startup times out after 60 seconds. The service checks port availability before spawning, and failure retains at most eight redacted bounded output lines. Its partial wakelock is capped at one hour. PRoot is launched with `--kill-on-exit` and the service force-stops its PRoot process on destruction; exact descendant termination and OEM background behavior still need physical-device validation.
+
+## Advanced manual configuration
+
+`startRuntime` remains available for existing Android-native nodePath+bridgePath, or existing host rootfsPath+prootPath with guest nodePath/bridgePath. Optional loaderPath and claudePath configure manual PRoot launches. Manual paths never replace the bundled manifest/install path. Optional phoneRpcToken/phoneRpcPort start or reuse exactly the same authenticated RPC instance. See [protocol](../../../docs/protocol.md).
 
 ## Phone executor
 
@@ -51,6 +66,17 @@ Every privileged Binder invocation checks the app UID. Commands are accepted onl
 
 On 2026-12-10 all native Kotlin sources compiled with Kotlin 2.1.0/JVM17 against real Android 14 API JAR, Flutter engine 243fd893673d44defeb76ee3f6d310a5f386b419 embedding, Shizuku 13.1.5, libsu 6.0.0, and AIDL generated by the installed aidl compiler. Only generated Android R drawable constants were substituted for this source-only compile. This was **not** an APK build, resource merge, lint run, or device execution. Host has no configured complete Android SDK.
 
-Pure JVM tests cover ID/token/port validation, canonical request hashing, replay/collision/concurrency/ledger-cap behavior, runtime absence, native and PRoot command construction, and guest-path validation. Accessibility, screenshots, Binder privilege grants, foreground lifecycle, OEM restrictions, Node/PRoot ABI and full APK packaging still need instrumented/device validation.
+Pure JVM tests cover ID/token/port validation, replay/collision/ledger limits, managed environment construction, manifest/schema validation, tar traversal/symlinks/hardlinks/PAX/cancellation/limits, atomic version commits/recovery/data preservation, authenticated health, bounded redaction, and DNS symlink isolation/fallback. The real instrumentation smoke installs actual APK assets, launches packaged PRoot + Node Bridge, verifies Bearer health and wrong-token behavior, checks idempotent/conflicting starts and Activity recreation, runs official CLI --version, then runs the full bundled Node/PTY/Bridge/SDK fixture. Accessibility, privilege grants, OEM restrictions and full device execution remain separate validation items.
+
+Prepare the ABI-matched payload and JNI libraries, then run on an API35 x86_64 emulator:
+
+```sh
+./gradlew :app:connectedDebugAndroidTest -Ptarget-platform=android-x64 \
+  -Pandroid.testInstrumentationRunnerArguments.class=dev.claudecodego.ManagedRuntimeSmokeTest \
+  -Pandroid.testInstrumentationRunnerArguments.expectedAbi=x86_64 \
+  -Pandroid.testInstrumentationRunnerArguments.installTimeoutMs=900000
+```
+
+The method is installsBundledAssetsRunsNodeBridgeAndOfficialCli. Optional arguments: bridgePort (8765), phoneRpcPort (8766), runtimeSmokePort (18765). There are no mock fallbacks or skipped payload assertions; missing assets/native executables cause test failure.
 
 API references: [Shizuku](https://github.com/RikkaApps/Shizuku-API), [libsu](https://github.com/topjohnwu/libsu), [Android screenshots](https://developer.android.com/reference/android/accessibilityservice/AccessibilityService#takeScreenshot(int,java.util.concurrent.Executor,android.accessibilityservice.AccessibilityService.TakeScreenshotCallback)).

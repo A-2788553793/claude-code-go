@@ -8,6 +8,7 @@ import type {Options, PermissionResult} from '@anthropic-ai/claude-agent-sdk';
 import {createBridge, type BridgeOptions} from '../src/server.js';
 import {SessionStore} from '../src/store.js';
 import {Redactor} from '../src/security.js';
+import {ConfigManager} from '../src/config.js';
 import type {SdkQuery, PtyProcess, PtySpawnOptions} from '../src/adapters.js';
 
 const token = 'test-bridge-token-0000000000';
@@ -74,6 +75,26 @@ test('profile persists settings only and exactly one credential enters sanitized
   f.store.append(id, 'error', {message: 'super-secret-credential new-bearer phone-secret-fixture Bearer token-data', apiKey: 'arbitrary'});
   const events = JSON.stringify(f.store.replay(id));
   for (const secret of [profile.credential, 'new-bearer', 'phone-secret-fixture', 'token-data', 'arbitrary']) assert.ok(!events.includes(secret));
+});
+
+test('managed native CLI default survives model updates and legacy profile reloads', async t => {
+  const executable = '/opt/claude/bin/claude';
+  const f = await fixture(t, {env: {PATH: process.env.PATH, CLAUDE_EXECUTABLE: executable}});
+  assert.equal(f.config.publicProfile().claudeExecutable, executable);
+  await f.request('PUT', '/v1/config', {...profile, model: 'updated-model'});
+  assert.equal(f.config.publicProfile().claudeExecutable, executable);
+  const id = await f.create();
+  assert.equal((await f.request('POST', '/v1/sessions/' + id + '/messages', {text: 'native CLI fixture'})).statusCode, 200);
+  assert.equal(f.queries[0]?.options.pathToClaudeCodeExecutable, executable);
+  f.queries[0]!.query.end();
+  await f.request('PUT', '/v1/config', {...profile, claudeExecutable: '/custom/claude'});
+  assert.equal(f.config.publicProfile().claudeExecutable, '/custom/claude');
+  const {credential: _credential, ...legacy} = profile;
+  await writeFile(join(f.dir, 'state', 'profile.json'), JSON.stringify(legacy));
+  const restored = new ConfigManager(join(f.dir, 'state'), new Redactor(), {CLAUDE_EXECUTABLE: executable});
+  assert.equal(restored.publicProfile().claudeExecutable, executable);
+  assert.throws(() => restored.executionEnv(), /Submit profile credentials/);
+  assert.ok(!JSON.stringify(restored.publicProfile()).includes(profile.credential));
 });
 
 test('files enforce traversal, symlink containment, workspace root, size and binary limits', async t => {

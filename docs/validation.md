@@ -6,7 +6,15 @@
 
 Ubuntu 24.04 / Android proot，Linux ARM64，Node 24.22.1、pnpm 10.33.1、Java 21。CLI 固定 2.1.337，Agent SDK 固定 0.3.337。没有借用现有 DSH 的凭据或修改其源码。
 
-## 已取得证据
+## 0.2.0 当前源码验证
+
+- Flutter 3.50.2 / Dart 3.14.2：`flutter analyze --no-pub` 0 issues；完整Flutter测试59/59通过；29个Dart文件format检查0变化。
+- Bridge/Phone MCP：TypeScript typecheck与build通过；Bridge 12/12、Phone MCP 5/5。
+- Python运行时构建/源码包：runtime构建测试7/7、源码包测试7/7。ARM64离线归档manifest/哈希验证通过，6,447项、660,751,528 regular bytes。
+- ARM64 Linux宿主真实执行打包Node 24.22.1、Claude CLI 2.1.337、node-pty、Bridge鉴权及Agent SDK合成请求；完整smoke报告ok、PTY、Bridge健康与鉴权、SDK标志均true，fixtureRequests=1。这不是Android执行证据。
+- 本次最后修改包含Android PRoot子进程回收、Phone RPC随服务停止释放、安装通知取消竞态及API35 instrumentation断言；这些Android改动尚待GitHub CI编译并在x86_64模拟器执行。当前未生成0.2.0 APK，未做真机验收。
+
+## 0.1.x 历史发布证据
 
 | 层级 | 状态 | 验证内容 |
 | --- | --- | --- |
@@ -53,5 +61,5 @@ BRIDGE_TOKEN=diagnostic-token-at-least-24-chars pnpm run doctor
 - 真实中转的 API Key/Bearer、工具调用、取消和限流行为。使用 scripts/probe-relay.mjs 显式运行，不自动读取其他应用配置。
 - 真机无障碍服务开启/关闭、节点过期、截图窗口限制，以及 Root/Shizuku 授予、撤销、服务死亡与超时。
 - 真 CLI 交互和 Desktop/CLI 来回切换后的实际历史连续性。单租约和 UUID 保持已有注入测试，不能等同于官方跨模式真会话落盘验证。CLI 仅分配 UUID 而未保存历史时会明确报告恢复错误并保留 ID。
-- Android 8–10 MediaProjection、专用 IME、一键 PRoot/rootfs 安装器、chroot helper、SQLite 迁移、Release 签名与长时后台功耗验收。
-- 本版运行时需要使用者准备可访问的 Node/Bridge/可选 PRoot 和 rootfs，源码包不含 Linux 镜像、官方二进制或第三方运行数据。
+- Android 8–10 MediaProjection、专用 IME、chroot helper、SQLite 迁移、Release 签名及长时后台功耗仍待后续；0.2.0完整APK的离线 PRoot/rootfs 安装与自动启动由当前CI待验。
+- 真实模型中转、手机权限、Android 8–10截图与实体设备OEM行为尚未验收。源码包包含可复现构建脚本，不含已构建Linux镜像或官方二进制；完整APK由CI生成。

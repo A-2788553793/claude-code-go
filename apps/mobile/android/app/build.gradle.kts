@@ -11,6 +11,7 @@ android {
         applicationId = "dev.claudecodego"
         minSdk = 26
         targetSdk = 35
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         versionCode = flutter.versionCode
         versionName = flutter.versionName
     }
@@ -27,6 +28,8 @@ android {
         }
     }
     testOptions { unitTests.isReturnDefaultValues = true }
+    packaging { jniLibs { useLegacyPackaging = true } }
+    androidResources { noCompress += "gz" }
 }
 kotlin {
     compilerOptions { jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17 }
@@ -34,6 +37,10 @@ kotlin {
 flutter { source = "../.." }
 dependencies {
     implementation("androidx.annotation:annotation:1.9.1")
+    implementation("org.apache.commons:commons-compress:1.27.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:rules:1.6.1")
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
     implementation("com.github.topjohnwu.libsu:core:6.0.0")

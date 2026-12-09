@@ -1,0 +1,121 @@
+package dev.claudecodego
+
+import android.content.Intent
+import android.os.Build
+import android.os.SystemClock
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import org.json.JSONObject
+
+/** Real APK assets, real PRoot/Node/Claude ELF, real authenticated Bridge; no mocks or credentials. */
+@RunWith(AndroidJUnit4::class)
+class ManagedRuntimeSmokeTest {
+    private fun await(timeoutMs: Long, description: String, condition: () -> Boolean) {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (SystemClock.elapsedRealtime() < deadline) { if (condition()) return; Thread.sleep(200) }
+        fail(description + ": " + RuntimeService.status())
+    }
+    private fun runProcess(builder: ProcessBuilder, timeoutSeconds: Long): String {
+        val process = builder.start()
+        val output = StringBuffer()
+        val drain = Thread { process.inputStream.bufferedReader().use { reader ->
+            val chunk = CharArray(1024)
+            while (true) {
+                val n = reader.read(chunk); if (n < 0) break
+                synchronized(output) { if (output.length < 32768) output.append(chunk, 0, minOf(n, 32768 - output.length)) }
+            }
+        } }.apply { isDaemon = true; start() }
+        try {
+            assertTrue("Guest process timed out: $output", process.waitFor(timeoutSeconds, TimeUnit.SECONDS))
+            drain.join(2000)
+            assertEquals("Guest process output: $output", 0, process.exitValue())
+            return output.toString()
+        } finally { if (process.isAlive) process.destroyForcibly(); drain.join(2000) }
+    }
+    @Test fun installsBundledAssetsRunsNodeBridgeAndOfficialCli() {
+        val args = InstrumentationRegistry.getArguments()
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val bridgePort = args.getString("bridgePort", "8765").toInt()
+        val rpcPort = args.getString("phoneRpcPort", "8766").toInt()
+        val installTimeout = args.getString("installTimeoutMs", "900000").toLong()
+        val bridgeToken = "smoke-bridge-" + UUID.randomUUID()
+        val phoneToken = "smoke-phone-" + UUID.randomUUID()
+        val scenario = ActivityScenario.launch(RuntimeTestActivity::class.java)
+        try {
+            val installer = NativeHub.installer
+            val manifest = context.assets.open("bootstrap/manifest.json").bufferedReader().use { BootstrapManifest.parse(it.readText()) }
+            args.getString("expectedAbi")?.let { assertEquals(it, manifest.abi) }
+            assertTrue(manifest.abi in Build.SUPPORTED_64_BIT_ABIS)
+            scenario.onActivity { activity ->
+                installer.begin()
+                activity.startForegroundService(Intent(activity, RuntimeInstallService::class.java).putExtra("generation", installer.generation()))
+                activity.startForegroundService(Intent(activity, RuntimeInstallService::class.java).setAction("cancel"))
+            }
+            await(30_000, "Cancelled installation did not clean up") { !installer.isInstalling() && installer.status()["state"] == "cancelled" && !RuntimeInstallService.active }
+            assertFalse("Cancelled installer foreground service remained active", RuntimeInstallService.active)
+            scenario.onActivity { activity -> installer.begin(); activity.startForegroundService(Intent(activity, RuntimeInstallService::class.java).putExtra("generation", installer.generation())) }
+            await(installTimeout, "Offline installation did not finish") { !installer.isInstalling() }
+            assertEquals(installer.status().toString(), "ready", installer.status()["state"])
+            val (installedManifest, root) = installer.installed()
+            assertEquals(manifest, installedManifest)
+            assertTrue(root.isDirectory)
+            val marker = File(installer.store.workspace, ".runtime-smoke-" + UUID.randomUUID()).apply { writeText("persistent-workspace") }
+            try {
+                scenario.recreate()
+                scenario.onActivity { activity -> installer.begin(); activity.startForegroundService(Intent(activity, RuntimeInstallService::class.java).putExtra("generation", installer.generation())) }
+                await(installTimeout, "Idempotent reinstall did not finish") { !installer.isInstalling() }
+                assertEquals("ready", installer.status()["state"])
+                assertEquals("persistent-workspace", marker.readText())
+                val config = RuntimeConfig.managed(installer, File(context.applicationInfo.nativeLibraryDir), bridgeToken, bridgePort)
+                assertTrue(config.prootPath!!.startsWith(context.applicationInfo.nativeLibraryDir))
+                assertEquals(File(context.applicationInfo.nativeLibraryDir, "libccg_loader.so").path, config.loaderPath)
+                scenario.onActivity { activity ->
+                    RuntimeService.launch(activity, config, true, phoneToken, rpcPort)
+                    assertEquals("starting", RuntimeService.launch(activity, config, true, phoneToken, rpcPort)["state"])
+                    assertEquals("runtime_conflict", assertThrows(NativeFailure::class.java) {
+                        RuntimeService.launch(activity, config.copy(bridgeToken = "other-token-" + UUID.randomUUID()), true, phoneToken, rpcPort)
+                    }.code)
+                }
+                await(90_000, "Bridge never became healthy") { RuntimeService.status()["healthy"] == true || RuntimeService.status()["state"] in listOf("error", "exited") }
+                assertEquals(RuntimeService.status().toString(), true, RuntimeService.status()["healthy"])
+                assertTrue(RuntimeHealth.check(bridgePort, bridgeToken))
+                assertFalse("Health must authenticate the token", RuntimeHealth.check(bridgePort, "wrong-" + UUID.randomUUID()))
+                scenario.recreate()
+                assertTrue("Activity recreation must not stop Bridge", RuntimeHealth.check(bridgePort, bridgeToken))
+                // Exercise executable path from the same manifest/environment as SDK and PTY.
+                val version = runProcess(config.builder(context.cacheDir.path, executable = config.claudePath!!, arguments = listOf("--version")), 90)
+                assertTrue("Official CLI version is missing: $version", Regex("[0-9]+[.][0-9]+[.][0-9]+").containsMatchIn(version))
+                assertTrue("Official CLI identity is missing: $version", version.contains("Claude Code", ignoreCase = true))
+                scenario.onActivity { it.stopService(Intent(it, RuntimeService::class.java)) }
+                await(10_000, "Service did not stop before payload fixture") {
+                    RuntimeService.status()["running"] == false && NativeHub.rpc == null &&
+                        runCatching { RuntimeHealth.requireFreePort(bridgePort); RuntimeHealth.requireFreePort(rpcPort); true }.getOrDefault(false)
+                }
+                assertNull("Stopping the runtime must close its phone RPC listener", NativeHub.rpc)
+                NativeHub.stopRpc()
+                val smokeScript = "/opt/claude-code-go/runtime-smoke.mjs"
+                assertTrue("Packaged runtime smoke script is absent", RuntimeArchive.guestFile(root.toPath(), smokeScript).toFile().isFile)
+                val smokePort = RpcPolicy.port(args.getString("runtimeSmokePort", "18765").toInt())
+                RuntimeHealth.requireFreePort(smokePort)
+                val builder = config.builder(context.cacheDir.path, arguments = listOf(smokeScript))
+                builder.environment()["CCG_SMOKE_PORT"] = smokePort.toString()
+                val smokeOutput = runProcess(builder, 180)
+                val report = smokeOutput.lineSequence().mapNotNull { runCatching { JSONObject(it) }.getOrNull() }.lastOrNull()
+                assertNotNull("Payload smoke JSON report is absent: $smokeOutput", report)
+                for (key in listOf("ok", "pty", "bridgeHealth", "authenticated", "bundledSdk"))
+                    assertEquals("Payload smoke failed $key: $smokeOutput", true, report!!.opt(key))
+                assertTrue("SDK fixture was not contacted", report!!.getInt("fixtureRequests") > 0)
+            } finally { assertTrue(marker.delete()) }
+        } finally {
+            scenario.onActivity { it.stopService(Intent(it, RuntimeService::class.java)); it.stopService(Intent(it, RuntimeInstallService::class.java)) }
+            NativeHub.stopRpc(); scenario.close()
+        }
+    }
+}

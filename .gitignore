@@ -23,3 +23,9 @@ __pycache__/
 .gradle/
 apps/mobile/test/artifacts/
 apps/mobile/android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java
+# Reproducible runtime outputs; source recipes and locks remain tracked.
+/runtime/.cache/
+/runtime/.work/
+/runtime/out/
+/apps/mobile/android/app/src/main/assets/bootstrap/
+/apps/mobile/android/app/src/main/jniLibs/

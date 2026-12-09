@@ -1,0 +1,69 @@
+from __future__ import annotations
+import hashlib, io, json, os, pathlib, struct, sys, tarfile, tempfile, unittest
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+from buildlib import LOCK, check_digest, elf, extract, member_path, pack
+
+class BuildTests(unittest.TestCase):
+    def test_lock_pins_supported_architectures(self):
+        self.assertEqual(set(LOCK['abis']), {'arm64-v8a','x86_64'})
+        self.assertEqual(LOCK['nodeVersion'], '24.22.1')
+        for abi in LOCK['abis'].values():
+            for name in ['node','ubuntu']:
+                self.assertEqual(len(abi[name]['sha256']), 64)
+                self.assertTrue(abi[name]['url'].startswith('https://'))
+        self.assertEqual(LOCK['proot']['version'], '5.1.107.104')
+        self.assertIn('github.com/termux/proot/', LOCK['proot']['url'])
+
+    def test_checksum_rejects_changed_bytes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            p = pathlib.Path(directory)/'source'; p.write_bytes(b'official')
+            source = {'sha256':hashlib.sha256(b'official').hexdigest()}
+            check_digest(p,source)
+            p.write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError,'CHECKSUM_MISMATCH'): check_digest(p,source)
+
+    def test_paths_reject_escape(self):
+        for name in ['/etc/passwd','../../escape','dir/../escape']:
+            with self.assertRaisesRegex(ValueError,'UNSAFE_ARCHIVE_PATH'): member_path(name)
+        self.assertEqual(str(member_path('./usr/bin/sh')), 'usr/bin/sh')
+        self.assertEqual(str(member_path('package/lib/index.js',1)), 'lib/index.js')
+
+    def test_extract_preserves_guest_symlink_and_skips_devices(self):
+        with tempfile.TemporaryDirectory() as directory:
+            d = pathlib.Path(directory); archive=d/'input.tar'
+            with tarfile.open(archive,'w') as t:
+                i=tarfile.TarInfo('usr/bin/sh'); i.size=5; i.mode=0o755; t.addfile(i,io.BytesIO(b'shell'))
+                i=tarfile.TarInfo('bin'); i.type=tarfile.SYMTYPE; i.linkname='usr/bin'; t.addfile(i)
+                i=tarfile.TarInfo('dev/null'); i.type=tarfile.CHRTYPE; t.addfile(i)
+                i=tarfile.TarInfo('usr/bin/bash'); i.type=tarfile.LNKTYPE; i.linkname='usr/bin/sh'; t.addfile(i)
+            root=d/'root'; extract(archive,root)
+            self.assertEqual(os.readlink(root/'bin'),'usr/bin')
+            self.assertEqual((root/'usr/bin/bash').read_bytes(),b'shell')
+            self.assertFalse((root/'dev/null').exists())
+
+    def test_reject_preexisting_symlink_parent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            d=pathlib.Path(directory); root=d/'root'; root.mkdir(); (root/'usr').symlink_to(d)
+            archive=d/'input.tar'
+            with tarfile.open(archive,'w') as t:
+                i=tarfile.TarInfo('usr/escape'); i.size=1; t.addfile(i,io.BytesIO(b'x'))
+            with self.assertRaisesRegex(ValueError,'SYMLINK_PARENT'): extract(archive,root)
+            self.assertFalse((d/'escape').exists())
+
+    def test_deterministic_tar_and_regular_byte_count(self):
+        with tempfile.TemporaryDirectory() as directory:
+            d=pathlib.Path(directory); root=d/'root'; (root/'usr').mkdir(parents=True)
+            (root/'usr/a').write_bytes(b'abc'); (root/'usr/b').write_bytes(b'hello'); (root/'link').symlink_to('usr/a')
+            one=pack(root,d/'one.tar.gz'); os.utime(root/'usr/a',(500,500)); two=pack(root,d/'two.tar.gz')
+            self.assertEqual(one,two); self.assertEqual(one['unpackedBytes'],8)
+            with tarfile.open(d/'one.tar.gz') as t:
+                self.assertFalse(any(n.name.startswith(('rootfs/','/')) for n in t))
+                self.assertEqual(sum(n.size for n in t if n.isfile()),8)
+
+    def test_elf_architecture_check(self):
+        with tempfile.TemporaryDirectory() as directory:
+            p=pathlib.Path(directory)/'test.node'; data=bytearray(64); data[:6]=b'\x7fELF\x02\x01'; struct.pack_into('<H',data,18,183); p.write_bytes(data)
+            self.assertEqual(elf(p,183)['bytes'],64)
+            with self.assertRaisesRegex(ValueError,'ELF_MACHINE_MISMATCH'): elf(p,62)
+
+if __name__ == '__main__': unittest.main()

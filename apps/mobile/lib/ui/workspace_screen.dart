@@ -12,6 +12,7 @@ import '../workspace_controller.dart';
 import 'file_explorer.dart';
 import 'message_cards.dart';
 import 'settings_screen.dart';
+import 'runtime_setup_card.dart';
 import 'terminal_pane.dart';
 
 class WorkspaceScreen extends StatefulWidget {
@@ -197,7 +198,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
               minimumSize: const Size(48, 34),
               visualDensity: VisualDensity.compact,
             ),
-            onPressed: c.connected || connecting
+            onPressed: c.managedBusy
+                ? null
+                : c.connected || connecting
                 ? () => c.disconnect()
                 : () {
                     if (c.profile.bridgeToken.isEmpty) {
@@ -482,29 +485,35 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            _logo(64),
-            const SizedBox(height: 28),
-            Text(
-              tr(context, 'Good ideas don’t\nwait for a desk.'),
-              style: const TextStyle(
-                fontSize: 36,
-                fontWeight: FontWeight.w500,
-                height: 1.15,
-                letterSpacing: -1.4,
+            _logo(c.needsLocalSetup && !c.connected ? 44 : 64),
+            SizedBox(height: c.needsLocalSetup && !c.connected ? 12 : 28),
+            if (!c.needsLocalSetup || c.connected) ...[
+              Text(
+                tr(context, 'Good ideas don’t\nwait for a desk.'),
+                style: const TextStyle(
+                  fontSize: 36,
+                  fontWeight: FontWeight.w500,
+                  height: 1.15,
+                  letterSpacing: -1.4,
+                ),
               ),
-            ),
-            const SizedBox(height: 18),
-            Text(
-              tr(
-                context,
-                'A quiet space to build with Claude Code.\nConnect your runtime, open a workspace, and pick up where you left off.',
+              const SizedBox(height: 18),
+              Text(
+                tr(
+                  context,
+                  'A quiet space to build with Claude Code.\nConnect your runtime, open a workspace, and pick up where you left off.',
+                ),
+                style: const TextStyle(
+                  fontSize: 15,
+                  color: GoColors.muted,
+                  height: 1.7,
+                ),
               ),
-              style: const TextStyle(
-                fontSize: 15,
-                color: GoColors.muted,
-                height: 1.7,
-              ),
-            ),
+            ],
+            if (!c.connected && c.needsLocalSetup) ...[
+              const SizedBox(height: 12),
+              RuntimeSetupCard(controller: c, onModelSettings: _settings),
+            ],
             const SizedBox(height: 28),
             FilledButton.icon(
               onPressed: c.connected ? _create : _settings,

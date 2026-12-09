@@ -126,6 +126,8 @@ class ConnectionProfile {
     this.nodePath = '',
     this.prootPath = '',
     this.phoneToken = '',
+    this.managedRuntime = false,
+    this.autoStartRuntime = false,
   });
   final String id,
       name,
@@ -143,6 +145,8 @@ class ConnectionProfile {
       nodePath,
       prootPath,
       phoneToken;
+  final bool managedRuntime, autoStartRuntime;
+
   factory ConnectionProfile.fromJson(
     JsonMap json, {
     String bridgeToken = '',
@@ -165,6 +169,8 @@ class ConnectionProfile {
     nodePath: json['nodePath'] as String? ?? '',
     prootPath: json['prootPath'] as String? ?? '',
     phoneToken: phoneToken,
+    managedRuntime: json['managedRuntime'] == true,
+    autoStartRuntime: json['autoStartRuntime'] == true,
   );
 
   /// Only public preferences; credentials belong in the platform keystore.
@@ -182,9 +188,29 @@ class ConnectionProfile {
     'bridgePath': bridgePath,
     'nodePath': nodePath,
     'prootPath': prootPath,
+    'managedRuntime': managedRuntime,
+    'autoStartRuntime': autoStartRuntime,
   };
+  ConnectionProfile copyWith({
+    String? bridgeUrl,
+    String? bridgeToken,
+    String? phoneToken,
+    bool? managedRuntime,
+    bool? autoStartRuntime,
+  }) => ConnectionProfile.fromJson(
+    {
+      ...toPublicJson(),
+      'bridgeUrl': ?bridgeUrl,
+      'managedRuntime': ?managedRuntime,
+      'autoStartRuntime': ?autoStartRuntime,
+    },
+    bridgeToken: bridgeToken ?? this.bridgeToken,
+    credential: credential,
+    phoneToken: phoneToken ?? this.phoneToken,
+  );
+
   JsonMap bridgeConfig() => {
-    'baseUrl': baseUrl,
+    'baseUrl': baseUrl.isEmpty ? 'https://api.anthropic.com' : baseUrl,
     'authType': authType,
     'credential': credential,
     'model': model,

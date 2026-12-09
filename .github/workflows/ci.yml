@@ -20,10 +20,28 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck && pnpm build && pnpm test
       - run: python3 scripts/test-package-source.py
+      - run: python3 scripts/runtime-test.py
   android:
+    name: Android (${{ matrix.abi }})
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            flutter-target: android-arm64
+          - abi: x86_64
+            flutter-target: android-x64
     steps:
       - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.1'
+          cache: pnpm
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -33,16 +51,76 @@ jobs:
           flutter-version: '3.50.2'
           channel: stable
           cache: true
+      - name: Restore stable project development signing
+        if: github.event_name != 'pull_request'
+        env:
+          CCG_DEBUG_KEYSTORE: ${{ secrets.CCG_DEBUG_KEYSTORE }}
+        run: |
+          set -eu
+          test -n "$CCG_DEBUG_KEYSTORE"
+          install -d -m 700 "$HOME/.android"
+          umask 077
+          printf '%s' "$CCG_DEBUG_KEYSTORE" | base64 --decode > "$HOME/.android/debug.keystore"
+      - name: Install runtime build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++ g++-aarch64-linux-gnu make python3
+          sdkmanager "ndk;28.2.13676358"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+      - uses: actions/cache@v4
+        with:
+          path: runtime/.cache
+          key: ${{ runner.os }}-ccg-runtime-v1-${{ matrix.abi }}-${{ hashFiles('runtime/lock*', 'scripts/runtime-build.py') }}
+          restore-keys: ${{ runner.os }}-ccg-runtime-v1-${{ matrix.abi }}-
+      - name: Build verified offline runtime and Android executables
+        run: |
+          pnpm install --frozen-lockfile --ignore-scripts
+          python3 scripts/runtime-build.py --abi "${{ matrix.abi }}" --ndk "$ANDROID_NDK_HOME"
       - run: flutter pub get
         working-directory: apps/mobile
       - run: flutter analyze --no-pub && flutter test --no-pub
         working-directory: apps/mobile
-      - run: flutter build apk --debug --no-pub --target-platform android-arm64
+      - name: Build standalone debug APK
+        run: flutter build apk --debug --no-pub --target-platform "${{ matrix.flutter-target }}"
         working-directory: apps/mobile
-      - run: ./gradlew :app:testDebugUnitTest --no-daemon
+      - run: ./gradlew :app:testDebugUnitTest --no-daemon -Ptarget-platform=${{ matrix.flutter-target }}
         working-directory: apps/mobile/android
-      - uses: actions/upload-artifact@v4
+      # KVM setup follows the Android Emulator Runner documentation.
+      # https://github.com/ReactiveCircus/android-emulator-runner
+      - name: Enable accelerated Android verification
+        if: matrix.abi == 'x86_64'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Verify actual installer, Node, CLI and Bridge on Android 15
+        if: matrix.abi == 'x86_64'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          ram-size: 3072M
+          disk-size: 8G
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot-save
+          script: cd apps/mobile/android && ./gradlew :app:connectedDebugAndroidTest --no-daemon -Ptarget-platform=android-x64 -Pandroid.testInstrumentationRunnerArguments.class=dev.claudecodego.ManagedRuntimeSmokeTest -Pandroid.testInstrumentationRunnerArguments.expectedAbi=x86_64 -Pandroid.testInstrumentationRunnerArguments.installTimeoutMs=900000
+      - name: Upload ARM64 installer
+        if: matrix.abi == 'arm64-v8a'
+        uses: actions/upload-artifact@v4
         with:
           name: claude-code-go-arm64-debug
           path: apps/mobile/build/app/outputs/flutter-apk/app-debug.apk
           if-no-files-found: error
+      - name: Preserve runtime manifest and test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-verification-${{ matrix.abi }}
+          path: |
+            apps/mobile/android/app/src/main/assets/bootstrap/manifest.json
+            apps/mobile/build/app/reports/androidTests/
+            apps/mobile/build/app/reports/tests/
+            apps/mobile/build/app/outputs/androidTest-results/
+          if-no-files-found: warn

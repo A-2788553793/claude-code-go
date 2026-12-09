@@ -1,0 +1,102 @@
+{
+  "schemaVersion": 1,
+  "runtimeVersion": "0.2.0",
+  "sourceDateEpoch": 1767225600,
+  "ubuntuVersion": "24.04.5",
+  "nodeVersion": "24.22.1",
+  "ndkVersion": "28.2.13676358",
+  "claudeVersion": "2.1.337",
+  "proot": {
+    "version": "5.1.107.104",
+    "url": "https://github.com/termux/proot/archive/v5.1.107.104.zip",
+    "sha256": "7d4886c519b743afcdb30a0b796038c7bf58ecd3447e9edb517062ba3ca15de8"
+  },
+  "talloc": {
+    "version": "2.5.0",
+    "url": "https://www.samba.org/ftp/talloc/talloc-2.5.0.tar.gz",
+    "sha256": "912afa237510ae542a7733998eb18a12bcda35ab6729c8e2ddb43e8d0ebab007"
+  },
+  "shmem": {
+    "version": "0.7",
+    "url": "https://github.com/termux/libandroid-shmem/archive/refs/tags/v0.7.tar.gz",
+    "sha256": "1e5ff8459bc0a8c229dd8a94b27d119987e09ef3414331c2b5ebfff20b98e867"
+  },
+  "nodeHeaders": {
+    "url": "https://nodejs.org/dist/v24.22.1/node-v24.22.1-headers.tar.gz",
+    "sha256": "322e0a27db9088093ab8347bdc8c7e0aaa21dc9ed548390bf06b394494c09267"
+  },
+  "abis": {
+    "arm64-v8a": {
+      "linux": "arm64",
+      "gnu": "aarch64-linux-gnu",
+      "ndk": "aarch64-linux-android",
+      "elfMachine": 183,
+      "ubuntu": {
+        "url": "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-arm64.tar.gz",
+        "sha256": "a91d5a93010193712d346d761372b7c9db6dfcf093893161c64ca107f05914f2"
+      },
+      "node": {
+        "url": "https://nodejs.org/dist/v24.22.1/node-v24.22.1-linux-arm64.tar.xz",
+        "sha256": "dbabf7a1cbf947e6059ffad2c27b80041db97dea1e553b62afdee7f13fca336e"
+      }
+    },
+    "x86_64": {
+      "linux": "x64",
+      "gnu": "x86_64-linux-gnu",
+      "ndk": "x86_64-linux-android",
+      "elfMachine": 62,
+      "ubuntu": {
+        "url": "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-amd64.tar.gz",
+        "sha256": "e77b6f10c2590cef872b33ee9f635a0e3fd1f57fb074c0e52b5c7f56147a0c86"
+      },
+      "node": {
+        "url": "https://nodejs.org/dist/v24.22.1/node-v24.22.1-linux-x64.tar.xz",
+        "sha256": "6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6"
+      }
+    }
+  },
+  "npm": {
+    "node-pty": {
+      "version": "1.1.0",
+      "url": "https://registry.npmjs.org/node-pty/-/node-pty-1.1.0.tgz",
+      "integrity": "sha512-20JqtutY6JPXTUnL0ij1uad7Qe1baT46lyolh2sSENDd4sTzKZ4nmAFkeAARDKwmlLjPx6XKRlwRUxwjOy+lUg==",
+      "unpackedBytes": 64363742
+    },
+    "node-addon-api": {
+      "version": "7.1.1",
+      "url": "https://registry.npmjs.org/node-addon-api/-/node-addon-api-7.1.1.tgz",
+      "integrity": "sha512-5m3bsyrjFWE1xf7nz7YXdN4udnVtXK6/Yfgn5qnahL6bCkf2yKt4k3nuTKAtT4r3IG8JNR2ncsIMdZuAzJjHQQ==",
+      "unpackedBytes": 396312
+    },
+    "esbuild": {
+      "version": "0.28.1",
+      "url": "https://registry.npmjs.org/esbuild/-/esbuild-0.28.1.tgz",
+      "integrity": "sha512-HrJrvZv5ayxBzPfwphOoNzkzOIIlifzk0KJrGK2c8R4+LKpMtpYLQeUdjnwjWv/LZlkH2laZk+4w78pi99D4Vw==",
+      "unpackedBytes": 146953
+    },
+    "@esbuild/linux-arm64": {
+      "version": "0.28.1",
+      "url": "https://registry.npmjs.org/@esbuild/linux-arm64/-/linux-arm64-0.28.1.tgz",
+      "integrity": "sha512-yHs+0uc8+nvEAfAfxrWQKK5peSNzBc4PegcMO0EJ2hT71uA7vB8Ihg2e77R2P7SG5uYjPbHlLLmve4LLLRCf0g==",
+      "unpackedBytes": 10289789
+    },
+    "@esbuild/linux-x64": {
+      "version": "0.28.1",
+      "url": "https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-0.28.1.tgz",
+      "integrity": "sha512-u/anNYF2mmVOEDwLtnQ1wOr3EZ9sTNGLWrsYGYwHWzGA3Si84IOkHXlbWTD1NB+9/1lcnweYKO54uhxZydNzfA==",
+      "unpackedBytes": 11407985
+    },
+    "@anthropic-ai/claude-code-linux-arm64": {
+      "version": "2.1.337",
+      "url": "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64/-/claude-code-linux-arm64-2.1.337.tgz",
+      "integrity": "sha512-qsDicYqT3y0KDVh2mIJ0fqRDC/We1cHG9dPAEcL4lf0VqnETKIQT1BBePi0VzP75EbcROI0sZckPNVsDKIn2Mg==",
+      "unpackedBytes": 411101266
+    },
+    "@anthropic-ai/claude-code-linux-x64": {
+      "version": "2.1.337",
+      "url": "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.337.tgz",
+      "integrity": "sha512-Wce/AADPVSsX4txVsbtajQ8dHgqUZo5JP6DskT91BUHEMsnzlO4oodZMXpc8skllMfIdj6s3sd6ClGQ6ebnOAg==",
+      "unpackedBytes": 428307506
+    }
+  }
+}

@@ -1,0 +1,66 @@
+"""Build Termux's Android PRoot with the public Android NDK; no host ELF reuse."""
+from __future__ import annotations
+import json, os, pathlib, platform, re, shlex, shutil, subprocess
+from buildlib import ROOT, LOCK, EPOCH, elf, extract, fetch, fresh, log, run, write
+
+
+def build_native(args, cache, work):
+    abi = LOCK["abis"][args.abi]
+    ndk = pathlib.Path(args.ndk or os.environ.get("ANDROID_NDK_HOME", ""))
+    toolchain = ndk / "toolchains/llvm/prebuilt/linux-x86_64/bin"
+    cc = toolchain / (abi["ndk"] + "28-clang")
+    if not cc.is_file():
+        raise RuntimeError("NDK_TOOLCHAIN_MISSING: use --ndk or ANDROID_NDK_HOME (NDK 28.2.13676358, Linux x86_64 host)")
+    if platform.machine() not in ("x86_64", "amd64"):
+        raise RuntimeError("NDK_HOST_MISMATCH: official Linux NDK requires an x86_64 build host")
+    properties = ndk / "source.properties"
+    if not properties.is_file() or not re.search(r"Pkg[.]Revision\s*=\s*" + re.escape(LOCK["ndkVersion"]) + r"\s*$", properties.read_text(), re.M):
+        raise RuntimeError("NDK_VERSION_MISMATCH: expected " + LOCK["ndkVersion"])
+    native = fresh(work / "native", work)
+    prefix = native / "prefix"
+    (prefix / "include/sys").mkdir(parents=True)
+    (prefix / "lib").mkdir()
+    proot = native / "proot"
+    talloc = native / "talloc"
+    shmem = native / "shmem"
+    for name, path in [("proot", proot), ("talloc", talloc), ("shmem", shmem)]:
+        extract(fetch(LOCK[name], cache, args.offline), path, strip=1)
+    # Fixed ABI capabilities, never configure by executing target programs.
+    shutil.copy2(ROOT / "runtime/talloc-android-replace.h", prefix / "include/replace.h")
+    shutil.copy2(talloc / "talloc.h", prefix / "include/talloc.h")
+    shutil.copy2(shmem / "shm.h", prefix / "include/sys/shm.h")
+    common = [str(cc), "-O2", "-fPIC", "-D_GNU_SOURCE", "-D_FILE_OFFSET_BITS=64", "-ffile-prefix-map=" + str(ROOT) + "=.", "-fdebug-prefix-map=" + str(ROOT) + "=."]
+    run([*common, "-I" + str(prefix / "include"), "-I" + str(talloc), "-c", talloc / "talloc.c", "-o", native / "talloc.o"])
+    run([toolchain / "llvm-ar", "rcsD", prefix / "lib/libtalloc.a", native / "talloc.o"])
+    run([*common, "-std=c11", "-I" + str(shmem), "-c", shmem / "shmem.c", "-o", native / "shmem.o"])
+    run([toolchain / "llvm-ar", "rcsD", prefix / "lib/libandroid-shmem.a", native / "shmem.o"])
+    env = os.environ.copy()
+    env.update({"CC": str(cc), "LD": str(cc), "AR": str(toolchain / "llvm-ar"),
+        "STRIP": str(toolchain / "llvm-strip"), "OBJCOPY": str(toolchain / "llvm-objcopy"), "OBJDUMP": str(toolchain / "llvm-objdump"),
+        "GIT": "true", "SOURCE_DATE_EPOCH": str(EPOCH), "PROOT_UNBUNDLE_LOADER": "/__ccg_loader_from_environment__",
+        "PROOT_WITH_LIBANDROID_SHMEM": "true", "LOADER_CFLAGS": "-fno-stack-protector",
+        "CPPFLAGS": "-DARG_MAX=131072 " + shlex.quote('-DVERSION="' + LOCK["proot"]["version"] + '"') + " -I" + str(prefix / "include"),
+        "CFLAGS": "-O2 -fPIE -ffile-prefix-map=" + str(ROOT) + "=. -fdebug-prefix-map=" + str(ROOT) + "=."})
+    # Both runtime ABIs are 64-bit-only. Do not build an unusable -m32 loader.
+    run(["make", "-C", proot / "src", "-j" + str(args.jobs), "HAS_LOADER_32BIT=", "GIT=true",
+        "LDFLAGS=-L" + str(prefix / "lib") + " -pie -Wl,-z,max-page-size=16384 -Wl,-z,noexecstack -Wl,--build-id=none -ltalloc -landroid-shmem -llog -landroid"], env=env)
+    out = args.output_dir / "jniLibs" / args.abi
+    out.mkdir(parents=True, exist_ok=True)
+    report = {}
+    for source, name in [(proot / "src/proot", "libccg_proot.so"), (proot / "src/loader/loader", "libccg_loader.so")]:
+        dest = out / name
+        shutil.copy2(source, dest)
+        run([toolchain / "llvm-strip", "--strip-unneeded", dest])
+        dest.chmod(0o755)
+        report[name] = elf(dest, abi["elfMachine"], android=True)
+        # No non-system DT_NEEDED dependency may leak from the build host.
+        readelf = subprocess.check_output([str(toolchain / "llvm-readelf"), "-h", "-l", "-d", str(dest)], text=True)
+        log(readelf)
+        needed = set(re.findall(r"Shared library: \[([^\]]+)\]", readelf))
+        if not needed <= {"libc.so", "libm.so", "libdl.so", "liblog.so", "libandroid.so"}:
+            raise RuntimeError("UNBUNDLED_ANDROID_DEPENDENCY: " + str(sorted(needed)))
+        if name == "libccg_proot.so" and "/system/bin/linker64" not in readelf:
+            raise RuntimeError("ANDROID_INTERPRETER_MISSING")
+    write(work / "native-report.json", json.dumps(report, indent=2) + "\n")
+    log("Android native artifacts: " + str(out))
+    return report

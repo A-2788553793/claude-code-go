@@ -1,0 +1,55 @@
+package dev.claudecodego
+
+import org.json.JSONObject
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+
+/** Commit only after verification. Previous versions, home and workspace are never overwritten. */
+class ManagedRuntimeStore(val base: File) {
+    val versions = File(base, "versions").apply { mkdirs() }
+    val staging = File(base, "staging").apply { mkdirs() }
+    // Reuse the pre-bootstrap private home; upgrades do not strand existing profiles.
+    val home = File(base.parentFile, "runtime").apply { mkdirs() }
+    val workspace = File(home, "workspace").apply { mkdirs() }
+    private val active = File(base, "active.json")
+    fun recoverStaging(): Boolean {
+        val leftovers = staging.listFiles().orEmpty()
+        leftovers.forEach { RuntimeArchive.removeTree(it.toPath()) }
+        return leftovers.isNotEmpty()
+    }
+    fun current(manifest: BootstrapManifest): File? = try {
+        val pointer = JSONObject(active.readText())
+        val id = pointer.getString("id")
+        if (!Regex("[A-Za-z0-9_.-]{1,160}").matches(id) || id == "." || id == "..") null else {
+            val version = File(versions, id)
+            val receipt = BootstrapManifest.parse(File(version, "manifest.json").readText())
+            if (receipt != manifest) null else File(version, "rootfs").also { RuntimeArchive.verifyEntrypoints(it.toPath(), manifest) }
+        }
+    } catch (_: Exception) { null }
+    fun newStage(): File = File(staging, java.util.UUID.randomUUID().toString()).apply { mkdirs() }
+    fun commit(stage: File, manifest: BootstrapManifest): File {
+        require(stage.parentFile.canonicalFile == staging.canonicalFile)
+        val receipt = File(stage, "manifest.json")
+        durableWrite(receipt, manifest.toJson().toString())
+        val id = manifest.installId + "-" + java.util.UUID.randomUUID().toString().take(8)
+        val target = File(versions, id)
+        Files.move(stage.toPath(), target.toPath(), ATOMIC_MOVE)
+        // A crash between these moves leaves an intact but inactive version, never a partial active rootfs.
+        atomicWrite(active, JSONObject().put("id", id).toString())
+        return File(target, "rootfs")
+    }
+    companion object {
+        fun durableWrite(file: File, content: String) {
+            file.outputStream().use { it.write(content.toByteArray(Charsets.UTF_8)); it.fd.sync() }
+        }
+        fun atomicWrite(file: File, content: String) {
+            val temp = Files.createTempFile(file.parentFile.toPath(), "." + file.name + "-", ".tmp").toFile()
+            try {
+                durableWrite(temp, content)
+                Files.move(temp.toPath(), file.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+            } finally { Files.deleteIfExists(temp.toPath()) }
+        }
+    }
+}
