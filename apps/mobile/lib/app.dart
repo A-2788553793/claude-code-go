@@ -45,6 +45,9 @@ class ClaudeCodeGoApp extends StatelessWidget {
         debugShowCheckedModeBanner: false,
         locale: appLocale(workspace.languageCode),
         supportedLocales: supportedAppLocales,
+        // Flutter 3.35 compatibility: the replacement material_ui package is
+        // available only after the Material extraction in newer Flutter SDKs.
+        // ignore: deprecated_member_use
         localizationsDelegates: GlobalMaterialLocalizations.delegates,
         theme: buildGoTheme(),
         themeMode: ThemeMode.dark,

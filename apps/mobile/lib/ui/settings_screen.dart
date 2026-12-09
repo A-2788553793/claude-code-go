@@ -644,8 +644,9 @@ class _SettingsScreenState extends State<SettingsScreen>
       ),
       validator: (text) {
         final value = text?.trim() ?? '';
-        if (required && value.isEmpty)
+        if (required && value.isEmpty) {
           return tr(context, 'Enter {label}', {'label': label});
+        }
         if (url) {
           final uri = Uri.tryParse(value);
           if (uri == null ||
