@@ -4,6 +4,15 @@ import json, os, pathlib, platform, re, shlex, shutil, subprocess
 from buildlib import ROOT, LOCK, EPOCH, elf, extract, fetch, fresh, log, run, write
 
 
+def verify_android_interpreter(readelf_output, name):
+    parts = readelf_output.split("Requesting program interpreter:", 1)
+    interpreter = parts[1].strip().split("]", 1)[0] if len(parts) > 1 else None
+    if interpreter and pathlib.PurePosixPath(interpreter).name.startswith("ld-linux"):
+        raise RuntimeError("GLIBC_EXECUTOR_IS_NOT_ANDROID: " + name)
+    if name == "libccg_proot.so" and interpreter != "/system/bin/linker64":
+        raise RuntimeError("ANDROID_INTERPRETER_MISSING: " + name)
+
+
 def patch_android_ashmem_string_header(proot):
     source_path = proot / "src/extension/ashmem_memfd/ashmem_memfd.c"
     source = source_path.read_text()
@@ -65,15 +74,14 @@ def build_native(args, cache, work):
         shutil.copy2(source, dest)
         run([toolchain / "llvm-strip", "--strip-unneeded", dest])
         dest.chmod(0o755)
-        report[name] = elf(dest, abi["elfMachine"], android=True)
-        # No non-system DT_NEEDED dependency may leak from the build host.
+        report[name] = elf(dest, abi["elfMachine"])
+        # Validate the actual ELF program interpreter and reject host dependencies.
         readelf = subprocess.check_output([str(toolchain / "llvm-readelf"), "-h", "-l", "-d", str(dest)], text=True)
         log(readelf)
+        verify_android_interpreter(readelf, name)
         needed = set(re.findall(r"Shared library: \[([^\]]+)\]", readelf))
         if not needed <= {"libc.so", "libm.so", "libdl.so", "liblog.so", "libandroid.so"}:
             raise RuntimeError("UNBUNDLED_ANDROID_DEPENDENCY: " + str(sorted(needed)))
-        if name == "libccg_proot.so" and "/system/bin/linker64" not in readelf:
-            raise RuntimeError("ANDROID_INTERPRETER_MISSING")
     write(work / "native-report.json", json.dumps(report, indent=2) + "\n")
     log("Android native artifacts: " + str(out))
     return report

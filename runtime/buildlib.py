@@ -153,14 +153,12 @@ def write(path, text, mode=0o644):
     path.chmod(mode)
 
 
-def elf(path, machine, android=False):
+def elf(path, machine):
     data = pathlib.Path(path).read_bytes()
     if len(data) < 64 or data[:6] != b"\x7fELF\x02\x01":
         raise ValueError("NOT_ELF64_LE: " + str(path))
     if struct.unpack_from("<H", data, 18)[0] != machine:
         raise ValueError("ELF_MACHINE_MISMATCH: " + str(path))
-    if android and b"ld-linux" in data:
-        raise ValueError("GLIBC_EXECUTOR_IS_NOT_ANDROID: " + str(path))
     return {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
 
 

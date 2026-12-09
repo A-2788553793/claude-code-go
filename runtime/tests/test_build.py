@@ -2,7 +2,7 @@ from __future__ import annotations
 import hashlib, io, json, os, pathlib, struct, sys, tarfile, tempfile, unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from buildlib import LOCK, check_digest, elf, extract, member_path, pack
-from native_build import patch_android_ashmem_string_header
+from native_build import patch_android_ashmem_string_header, verify_android_interpreter
 
 class BuildTests(unittest.TestCase):
     def test_lock_pins_supported_architectures(self):
@@ -92,8 +92,16 @@ class BuildTests(unittest.TestCase):
 
     def test_elf_architecture_check(self):
         with tempfile.TemporaryDirectory() as directory:
-            p=pathlib.Path(directory)/'test.node'; data=bytearray(64); data[:6]=b'\x7fELF\x02\x01'; struct.pack_into('<H',data,18,183); p.write_bytes(data)
-            self.assertEqual(elf(p,183)['bytes'],64)
+            p=pathlib.Path(directory)/'test.node'; data=bytearray(64); data[:6]=b'\x7fELF\x02\x01'; struct.pack_into('<H',data,18,183); data.extend(b'/lib/ld-linux-aarch64.so.1'); p.write_bytes(data)
+            self.assertEqual(elf(p,183)['bytes'],len(data))
             with self.assertRaisesRegex(ValueError,'ELF_MACHINE_MISMATCH'): elf(p,62)
+
+    def test_android_interpreter_check_reads_pt_interp_only(self):
+        android = '[Requesting program interpreter: /system/bin/linker64]'
+        verify_android_interpreter(android + '\nUbuntu guest path: /lib/ld-linux-aarch64.so.1', 'libccg_proot.so')
+        with self.assertRaisesRegex(RuntimeError, 'GLIBC_EXECUTOR_IS_NOT_ANDROID'):
+            verify_android_interpreter('[Requesting program interpreter: /lib64/ld-linux-x86-64.so.2]', 'libccg_proot.so')
+        with self.assertRaisesRegex(RuntimeError, 'ANDROID_INTERPRETER_MISSING'):
+            verify_android_interpreter('Elf file type is DYN', 'libccg_proot.so')
 
 if __name__ == '__main__': unittest.main()
