@@ -1,0 +1,50 @@
+# 开发验证记录
+
+验证时间：2026-12-10（Asia/Shanghai）。这是独立实现的开发版 MVP，不是全阶段完成或真机验收报告。
+
+## 执行环境
+
+Ubuntu 24.04 / Android proot，Linux ARM64，Node 24.22.1、pnpm 10.33.1、Java 21。CLI 固定 2.1.337，Agent SDK 固定 0.3.337。没有借用现有 DSH 的凭据或修改其源码。
+
+## 已取得证据
+
+| 层级 | 状态 | 验证内容 |
+| --- | --- | --- |
+| 锁定依赖 | 通过 | frozen-lockfile 安装；node-pty 在 ARM64 本地编译；Flutter 89 个依赖经镜像解析并生成 pubspec.lock |
+| 发布打包 | 6/6 通过 | 保留源码/锁文件/Gradle wrapper，排除凭据/运行状态/符号链接/日志/字节码/缓存；真实 ZIP 命名空间/自排除/CRC/校验和与既有文件不覆盖测试通过 |
+| TypeScript | 通过 | Bridge 与 Phone MCP typecheck/build；实际启动脚本创建实例令牌，真实 HTTP /v1/health 无令牌 401、有令牌 200，退出正常 |
+| Bridge 自动测试 | 11/11 通过 | HTTP/Origin 鉴权、严格参数、环境凭据互斥、目录/符号链接隔离、事件落盘与崩溃恢复、SDK 映射、提问/审批、租约交接、超时不释放、WS 回放、不重复用户消息 |
+| Phone MCP 自动测试 | 5/5 通过 | 回环 URL/令牌、工具参数、截图 MCP image、RPC ID 对应、未知结果不重放；官方 MCP Client 真正启动 stdio 进程并握手/listTools/callTool |
+| 本地原生 PTY | 通过 | 实际 node-pty 启动 shell 输出 pty-ok；实际 PTY 启动官方 CLI --version 并正常退出 |
+| 官方 CLI stream-json | 合成端点通过 | 真正运行官方 CLI，接收临时回环 Messages SSE；10 条 CLI 事件 |
+| 官方 Agent SDK | 合成端点通过 | 真正运行官方 SDK/CLI 子进程并得到合成回答；10 条 SDK 消息 |
+| Bridge → 官方核心 | 合成端点通过 | 真 Fastify HTTP handlers → 实际 Agent SDK → 官方 CLI → 回环 SSE，恢复出 user_message/text_delta/assistant_message/result 等 12 条持久事件 |
+| Flutter | 通过 | Flutter 3.50.2 / Dart 3.14.2；flutter analyze --no-pub 为 0 issues；flutter test --no-pub --concurrency=1 为 22/22；覆盖 reducer/HTTP/Controller 与 390×844 手机设置、1280×900 平板对话零溢出；另有纯 Dart reducer smoke 通过 |
+| 界面预览 | 1/1 通过 | 独立 Flutter capture test 实际渲染 860×1864 PNG，标注 OFFLINE PREVIEW / SYNTHETIC DATA；截图专用字体加载不进入生产 App |
+| Kotlin 原生 | API 参考编译通过 | kotlinc 2.1.0 + Android 14 API 参考 jar + 同引擎真实 Flutter embedding + Shizuku 13.1.5 + libsu 6.0.0 + AIDL 生成接口；只有 aapt 生成的 R.drawable 常量使用编译占位，不替代业务 API。纯 JVM JUnit 9/9，XML 解析通过；这不是 APK/真机验证 |
+| Android APK | 尚未构建 | 实际 flutter doctor -v 确认 Android SDK 未安装；已提供 Flutter 3.50.2 / AGP 9.3.1 / Kotlin 2.4.20 / Gradle 9.5.0 的 GitHub Actions ARM64 debug 构建与原生 JUnit 工作流，未执行远端 CI |
+
+本地合成测试只发起三个到测试服务的 POST /v1/messages，不是用户真实中转、真实模型响应或 Android 系统权限执行证据。测试令牌固定为无效的 fixture 值；配置目录临时隔离并在退出时清理。
+
+## 可复现命令
+
+以下命令在工程根目录执行：
+
+~~~bash
+pnpm install --frozen-lockfile
+pnpm typecheck
+pnpm build
+pnpm test
+pnpm test:packaging
+./scripts/install-claude.sh
+pnpm test:fixture
+BRIDGE_TOKEN=diagnostic-token-at-least-24-chars pnpm run doctor
+~~~
+
+## 仍需验收 / 后续阶段
+
+- 真实中转的 API Key/Bearer、工具调用、取消和限流行为。使用 scripts/probe-relay.mjs 显式运行，不自动读取其他应用配置。
+- 真机无障碍服务开启/关闭、节点过期、截图窗口限制，以及 Root/Shizuku 授予、撤销、服务死亡与超时。
+- 真 CLI 交互和 Desktop/CLI 来回切换后的实际历史连续性。单租约和 UUID 保持已有注入测试，不能等同于官方跨模式真会话落盘验证。CLI 仅分配 UUID 而未保存历史时会明确报告恢复错误并保留 ID。
+- Android 8–10 MediaProjection、专用 IME、一键 PRoot/rootfs 安装器、chroot helper、SQLite 迁移、Release 签名与长时后台功耗验收。
+- 本版运行时需要使用者准备可访问的 Node/Bridge/可选 PRoot 和 rootfs，源码包不含 Linux 镜像、官方二进制或第三方运行数据。

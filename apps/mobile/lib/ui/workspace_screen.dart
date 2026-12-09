@@ -1,0 +1,921 @@
+import 'dart:async';
+
+// Flutter 3.35 compatibility: retain the pre-extraction Material entrypoint.
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../models.dart';
+import '../theme.dart';
+import '../workspace_controller.dart';
+import 'file_explorer.dart';
+import 'message_cards.dart';
+import 'settings_screen.dart';
+import 'terminal_pane.dart';
+
+class WorkspaceScreen extends StatefulWidget {
+  const WorkspaceScreen({super.key, required this.controller});
+  final WorkspaceController controller;
+  @override
+  State<WorkspaceScreen> createState() => _WorkspaceScreenState();
+}
+
+class _WorkspaceScreenState extends State<WorkspaceScreen> {
+  final scaffoldKey = GlobalKey<ScaffoldState>();
+  final composer = TextEditingController();
+  final composerFocus = FocusNode();
+  final scroll = ScrollController();
+  bool follow = true;
+  String marker = '';
+  WorkspaceController get c => widget.controller;
+  @override
+  void initState() {
+    super.initState();
+    scroll.addListener(() {
+      if (scroll.hasClients) {
+        follow = scroll.position.maxScrollExtent - scroll.offset < 160;
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final next =
+        '${c.selectedSessionId}:${c.timeline?.lastSeq}:${c.timeline?.entries.length}';
+    if (marker != next) {
+      final switched = !marker.startsWith('${c.selectedSessionId}:');
+      marker = next;
+      if (follow || switched) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && scroll.hasClients) {
+            scroll.jumpTo(scroll.position.maxScrollExtent);
+            follow = true;
+          }
+        });
+      }
+    }
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final wide = constraints.maxWidth >= 1000;
+        return Scaffold(
+          key: scaffoldKey,
+          drawer: wide
+              ? null
+              : Drawer(
+                  backgroundColor: GoColors.background,
+                  child: SafeArea(child: _sidebar()),
+                ),
+          appBar: AppBar(
+            leading: wide
+                ? Padding(padding: const EdgeInsets.all(12), child: _logo(24))
+                : null,
+            title: const Text(
+              'Claude Code Go',
+              style: TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.w600,
+                letterSpacing: -.5,
+              ),
+            ),
+            actions: [
+              IconButton(
+                tooltip: 'Workspace files',
+                onPressed: c.connected && c.session != null ? _files : null,
+                icon: const Icon(Icons.folder_outlined, size: 21),
+              ),
+              IconButton(
+                tooltip: 'New session',
+                onPressed: c.connected && !c.busy ? _create : null,
+                icon: const Icon(Icons.add_box_outlined, size: 21),
+              ),
+              IconButton(
+                tooltip: 'Settings',
+                onPressed: _settings,
+                icon: const Icon(Icons.tune_outlined, size: 21),
+              ),
+              const SizedBox(width: 6),
+            ],
+          ),
+          body: Row(
+            children: [
+              if (wide) ...[
+                SizedBox(width: 270, child: _sidebar()),
+                const VerticalDivider(width: 1),
+              ],
+              Expanded(
+                child: Column(
+                  children: [
+                    _connectionBar(),
+                    if (c.error != null) _errorBanner(),
+                    if (c.session != null) _sessionHeader(),
+                    if (c.busy) const LinearProgressIndicator(minHeight: 2),
+                    Expanded(
+                      child: c.session == null
+                          ? _welcome()
+                          : c.session!.mode == SessionMode.cli
+                          ? c.client != null &&
+                                    c.connection !=
+                                        BridgeConnection.disconnected
+                                ? TerminalPane(
+                                    key: ValueKey(
+                                      '${c.profile.id}:${c.session!.id}',
+                                    ),
+                                    client: c.client!,
+                                    sessionId: c.session!.id,
+                                  )
+                                : _offlineTerminal()
+                          : _conversation(),
+                    ),
+                    if (c.session?.mode == SessionMode.desktop) _composer(),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _logo(double size) => Container(
+    width: size,
+    height: size,
+    decoration: BoxDecoration(
+      color: GoColors.amber.withValues(alpha: .14),
+      borderRadius: BorderRadius.circular(size * .3),
+    ),
+    child: Icon(Icons.code, size: size * .68, color: GoColors.amber),
+  );
+
+  Widget _connectionBar() {
+    final connecting =
+        c.connection == BridgeConnection.connecting ||
+        c.connection == BridgeConnection.reconnecting;
+    final label = switch (c.connection) {
+      BridgeConnection.connected => 'Connected',
+      BridgeConnection.connecting => 'Connecting…',
+      BridgeConnection.reconnecting => 'Reconnecting…',
+      BridgeConnection.disconnected => 'Not connected',
+    };
+    return Container(
+      padding: const EdgeInsets.fromLTRB(20, 6, 12, 8),
+      decoration: const BoxDecoration(
+        border: Border(bottom: BorderSide(color: GoColors.border)),
+      ),
+      child: Row(
+        children: [
+          if (connecting)
+            const SizedBox(
+              width: 8,
+              height: 8,
+              child: CircularProgressIndicator(strokeWidth: 1.5),
+            )
+          else
+            Icon(
+              Icons.circle,
+              size: 7,
+              color: c.connected ? GoColors.green : GoColors.muted,
+            ),
+          const SizedBox(width: 9),
+          Text(
+            label,
+            style: const TextStyle(fontSize: 11, color: GoColors.muted),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              c.profile.name,
+              style: const TextStyle(fontSize: 11, color: GoColors.muted),
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.right,
+            ),
+          ),
+          const SizedBox(width: 8),
+          TextButton(
+            style: TextButton.styleFrom(
+              minimumSize: const Size(48, 34),
+              visualDensity: VisualDensity.compact,
+            ),
+            onPressed: c.connected || connecting
+                ? () => c.disconnect()
+                : () {
+                    if (c.profile.bridgeToken.isEmpty) {
+                      _settings();
+                    } else {
+                      unawaited(c.connect());
+                    }
+                  },
+            child: Text(
+              c.connected || connecting ? 'Disconnect' : 'Connect',
+              style: const TextStyle(fontSize: 12),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _errorBanner() => Material(
+    color: Theme.of(context).colorScheme.errorContainer.withValues(alpha: .25),
+    child: Padding(
+      padding: const EdgeInsets.only(left: 18),
+      child: Row(
+        children: [
+          const Icon(Icons.info_outline, size: 18, color: GoColors.amber),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: Text(
+                c.error!,
+                maxLines: 4,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 12, height: 1.5),
+              ),
+            ),
+          ),
+          IconButton(
+            tooltip: 'Dismiss error',
+            onPressed: c.dismissError,
+            icon: const Icon(Icons.close, size: 18),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  Widget _sessionHeader() => Padding(
+    padding: const EdgeInsets.fromLTRB(20, 14, 18, 12),
+    child: Row(
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                c.session!.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 5),
+              Text(
+                c.session!.cwd,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontFamily: 'monospace',
+                  fontSize: 10,
+                  color: GoColors.muted,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 12),
+        Tooltip(
+          message: 'Switch interface · stops current execution before resuming',
+          child: SegmentedButton<SessionMode>(
+            showSelectedIcon: false,
+            style: SegmentedButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              textStyle: const TextStyle(fontSize: 11),
+            ),
+            segments: const [
+              ButtonSegment(
+                value: SessionMode.desktop,
+                icon: Icon(Icons.chat_bubble_outline, size: 15),
+                label: Text('Desktop'),
+              ),
+              ButtonSegment(
+                value: SessionMode.cli,
+                icon: Icon(Icons.terminal, size: 15),
+                label: Text('CLI'),
+              ),
+            ],
+            selected: {c.session!.mode},
+            onSelectionChanged: c.connected && !c.busy
+                ? (modes) => c.switchMode(modes.first)
+                : null,
+          ),
+        ),
+      ],
+    ),
+  );
+
+  Widget _sidebar() => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(20, 22, 20, 24),
+        child: Row(
+          children: [
+            _logo(38),
+            const SizedBox(width: 12),
+            const Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'YOUR WORKSPACE',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 10,
+                      letterSpacing: 1.5,
+                      color: GoColors.muted,
+                    ),
+                  ),
+                  SizedBox(height: 4),
+                  Text(
+                    'Build from anywhere',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: FilledButton.tonalIcon(
+          onPressed: c.connected && !c.busy
+              ? () {
+                  _closeDrawer();
+                  unawaited(_create());
+                }
+              : null,
+          icon: const Icon(Icons.add, size: 18),
+          label: const Text('New session'),
+        ),
+      ),
+      const SizedBox(height: 26),
+      Padding(
+        padding: const EdgeInsets.only(left: 22, right: 12),
+        child: Row(
+          children: [
+            const Expanded(
+              child: Text(
+                'SESSIONS',
+                style: TextStyle(
+                  fontSize: 10,
+                  letterSpacing: 1.8,
+                  color: GoColors.muted,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            IconButton(
+              tooltip: 'Refresh sessions',
+              visualDensity: VisualDensity.compact,
+              onPressed: c.connected && !c.busy ? c.refreshSessions : null,
+              icon: const Icon(Icons.refresh, size: 17),
+            ),
+          ],
+        ),
+      ),
+      Expanded(
+        child: c.sessions.isEmpty
+            ? const Padding(
+                padding: EdgeInsets.all(22),
+                child: Text(
+                  'Your sessions will appear here after connecting.',
+                  style: TextStyle(
+                    color: GoColors.muted,
+                    fontSize: 12,
+                    height: 1.6,
+                  ),
+                ),
+              )
+            : ListView.builder(
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                itemCount: c.sessions.length,
+                itemBuilder: (context, index) {
+                  final session = c.sessions[index];
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 5),
+                    child: ListTile(
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      selected: session.id == c.selectedSessionId,
+                      selectedTileColor: GoColors.panel,
+                      leading: Icon(
+                        session.mode == SessionMode.cli
+                            ? Icons.terminal
+                            : Icons.chat_bubble_outline,
+                        size: 18,
+                      ),
+                      minLeadingWidth: 20,
+                      title: Text(
+                        session.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 13),
+                      ),
+                      subtitle: Text(
+                        session.status == 'running' ? 'Working…' : session.cwd,
+                        style: const TextStyle(
+                          fontSize: 10,
+                          color: GoColors.muted,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      onTap: c.connected
+                          ? () {
+                              _closeDrawer();
+                              unawaited(c.selectSession(session.id));
+                            }
+                          : null,
+                    ),
+                  );
+                },
+              ),
+      ),
+      const Divider(height: 1),
+      ListTile(
+        leading: const Icon(Icons.tune_outlined, size: 20),
+        title: Text(c.profile.name, style: const TextStyle(fontSize: 13)),
+        subtitle: Text(
+          c.profile.model,
+          style: const TextStyle(fontSize: 10, color: GoColors.muted),
+          maxLines: 1,
+        ),
+        trailing: const Icon(Icons.chevron_right, size: 18),
+        onTap: () {
+          _closeDrawer();
+          _settings();
+        },
+      ),
+      const SizedBox(height: 12),
+    ],
+  );
+
+  Widget _welcome() => Center(
+    child: SingleChildScrollView(
+      padding: const EdgeInsets.all(28),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 530),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _logo(64),
+            const SizedBox(height: 28),
+            const Text(
+              'Good ideas don’t\nwait for a desk.',
+              style: TextStyle(
+                fontSize: 36,
+                fontWeight: FontWeight.w500,
+                height: 1.15,
+                letterSpacing: -1.4,
+              ),
+            ),
+            const SizedBox(height: 18),
+            const Text(
+              'A quiet space to build with Claude Code.\nConnect your runtime, open a workspace, and pick up where you left off.',
+              style: TextStyle(
+                fontSize: 15,
+                color: GoColors.muted,
+                height: 1.7,
+              ),
+            ),
+            const SizedBox(height: 28),
+            FilledButton.icon(
+              onPressed: c.connected ? _create : _settings,
+              icon: Icon(c.connected ? Icons.add : Icons.tune, size: 18),
+              label: Text(
+                c.connected ? 'Create a session' : 'Set up connection',
+              ),
+            ),
+            const SizedBox(height: 36),
+            const Wrap(
+              spacing: 18,
+              runSpacing: 12,
+              children: [
+                _Feature(
+                  icon: Icons.chat_bubble_outline,
+                  label: 'Desktop workspace',
+                ),
+                _Feature(icon: Icons.terminal, label: 'Real CLI terminal'),
+                _Feature(
+                  icon: Icons.phone_android,
+                  label: 'Native phone tools',
+                ),
+              ],
+            ),
+            const SizedBox(height: 32),
+            Text(
+              c.connected
+                  ? 'Bridge ready · no session selected'
+                  : 'Not connected · connect to load your workspace',
+              style: const TextStyle(fontSize: 11, color: GoColors.muted),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+
+  Widget _offlineTerminal() => Center(
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Icon(Icons.terminal, size: 36, color: GoColors.muted),
+        const SizedBox(height: 14),
+        const Text(
+          'Connect to resume the terminal',
+          style: TextStyle(color: GoColors.muted),
+        ),
+        const SizedBox(height: 14),
+        OutlinedButton(onPressed: c.connect, child: const Text('Connect')),
+      ],
+    ),
+  );
+
+  Widget _conversation() {
+    final entries = c.timeline?.entries ?? [];
+    if (entries.isEmpty) {
+      return Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(
+                Icons.auto_awesome_outlined,
+                color: GoColors.amber,
+                size: 32,
+              ),
+              const SizedBox(height: 18),
+              const Text(
+                'What are we building?',
+                style: TextStyle(
+                  fontSize: 24,
+                  fontWeight: FontWeight.w500,
+                  letterSpacing: -.5,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                'Claude will work in ${c.session!.cwd}',
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  color: GoColors.muted,
+                  fontSize: 13,
+                  height: 1.6,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    return Align(
+      alignment: Alignment.topCenter,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 880),
+        child: Scrollbar(
+          controller: scroll,
+          child: ListView.builder(
+            controller: scroll,
+            padding: const EdgeInsets.fromLTRB(24, 20, 24, 16),
+            itemCount: entries.length,
+            itemBuilder: (context, index) => MessageCard(
+              key: ValueKey(entries[index].id),
+              entry: entries[index],
+              enabled: c.connected && !c.busy,
+              onApproval: (allow, updatedInput) =>
+                  c.approve(entries[index], allow, updatedInput: updatedInput),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _composer() => SafeArea(
+    top: false,
+    child: Align(
+      alignment: Alignment.bottomCenter,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 880),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 8, 18, 10),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                decoration: BoxDecoration(
+                  color: GoColors.surface,
+                  border: Border.all(color: GoColors.border),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 8, 8),
+                  child: Column(
+                    children: [
+                      Shortcuts(
+                        shortcuts: const {
+                          SingleActivator(
+                            LogicalKeyboardKey.enter,
+                            control: true,
+                          ): _SendIntent(),
+                        },
+                        child: Actions(
+                          actions: {
+                            _SendIntent: CallbackAction<_SendIntent>(
+                              onInvoke: (_) {
+                                unawaited(_send());
+                                return null;
+                              },
+                            ),
+                          },
+                          child: TextField(
+                            controller: composer,
+                            focusNode: composerFocus,
+                            minLines: 1,
+                            maxLines: 6,
+                            keyboardType: TextInputType.multiline,
+                            enabled:
+                                c.connected &&
+                                !c.sending &&
+                                c.executionStatus != 'running',
+                            style: const TextStyle(fontSize: 14, height: 1.6),
+                            decoration: InputDecoration(
+                              hintText: c.connected
+                                  ? 'Ask Claude to build something…'
+                                  : 'Connect to send a message',
+                              border: InputBorder.none,
+                              enabledBorder: InputBorder.none,
+                              focusedBorder: InputBorder.none,
+                              disabledBorder: InputBorder.none,
+                              fillColor: Colors.transparent,
+                              contentPadding: const EdgeInsets.only(
+                                top: 14,
+                                bottom: 12,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.auto_awesome_outlined,
+                            size: 13,
+                            color: GoColors.amber,
+                          ),
+                          const SizedBox(width: 7),
+                          Expanded(
+                            child: Text(
+                              c.profile.model,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 10,
+                                color: GoColors.muted,
+                              ),
+                            ),
+                          ),
+                          if (c.executionStatus == 'running')
+                            IconButton.filledTonal(
+                              tooltip: 'Interrupt execution',
+                              onPressed: c.busy || !c.connected
+                                  ? null
+                                  : c.interrupt,
+                              icon: const Icon(Icons.stop, size: 18),
+                            )
+                          else
+                            IconButton.filled(
+                              tooltip: 'Send message',
+                              onPressed: c.connected && !c.sending
+                                  ? _send
+                                  : null,
+                              icon: c.sending
+                                  ? const SizedBox(
+                                      width: 18,
+                                      height: 18,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(Icons.arrow_upward, size: 19),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(
+                    c.executionStatus == 'running'
+                        ? 'Claude is working · interrupt any time'
+                        : 'Tool permissions stay in your hands',
+                    style: const TextStyle(fontSize: 10, color: GoColors.muted),
+                  ),
+                  if (c.timeline?.costUsd != null)
+                    Text(
+                      '  ·  USD ${c.timeline!.costUsd!.toStringAsFixed(4)}',
+                      style: const TextStyle(
+                        fontSize: 10,
+                        color: GoColors.muted,
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+
+  Future<void> _send() async {
+    final text = composer.text;
+    if (text.trim().isEmpty) return;
+    if (await c.sendMessage(text)) {
+      composer.clear();
+      composerFocus.requestFocus();
+    }
+  }
+
+  void _settings() {
+    unawaited(
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(builder: (_) => SettingsScreen(controller: c)),
+      ),
+    );
+  }
+
+  void _files() {
+    if (c.client == null || c.session == null) return;
+    unawaited(
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => FileExplorer(client: c.client!, session: c.session!),
+        ),
+      ),
+    );
+  }
+
+  void _closeDrawer() {
+    scaffoldKey.currentState?.closeDrawer();
+  }
+
+  Future<void> _create() async {
+    final result =
+        await showDialog<({String title, String cwd, SessionMode mode})>(
+          context: context,
+          builder: (_) => _CreateSessionDialog(cwd: c.profile.cwd),
+        );
+    if (result != null) {
+      await c.createSession(result.title, result.cwd, result.mode);
+    }
+  }
+
+  @override
+  void dispose() {
+    composer.dispose();
+    composerFocus.dispose();
+    scroll.dispose();
+    super.dispose();
+  }
+}
+
+class _SendIntent extends Intent {
+  const _SendIntent();
+}
+
+class _Feature extends StatelessWidget {
+  const _Feature({required this.icon, required this.label});
+  final IconData icon;
+  final String label;
+  @override
+  Widget build(BuildContext context) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Icon(icon, size: 15, color: GoColors.amber),
+      const SizedBox(width: 7),
+      Text(label, style: const TextStyle(fontSize: 11, color: GoColors.muted)),
+    ],
+  );
+}
+
+class _CreateSessionDialog extends StatefulWidget {
+  const _CreateSessionDialog({required this.cwd});
+  final String cwd;
+  @override
+  State<_CreateSessionDialog> createState() => _CreateSessionDialogState();
+}
+
+class _CreateSessionDialogState extends State<_CreateSessionDialog> {
+  final title = TextEditingController();
+  late final TextEditingController cwd;
+  final form = GlobalKey<FormState>();
+  SessionMode mode = SessionMode.desktop;
+  @override
+  void initState() {
+    super.initState();
+    cwd = TextEditingController(text: widget.cwd);
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('New session'),
+    content: SizedBox(
+      width: 420,
+      child: SingleChildScrollView(
+        child: Form(
+          key: form,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TextFormField(
+                controller: title,
+                autofocus: true,
+                decoration: const InputDecoration(
+                  labelText: 'Session name',
+                  hintText: 'A new idea',
+                ),
+              ),
+              const SizedBox(height: 16),
+              TextFormField(
+                controller: cwd,
+                decoration: const InputDecoration(labelText: 'Workspace path'),
+                validator: (value) =>
+                    value == null || !value.trim().startsWith('/')
+                    ? 'Enter an absolute workspace path'
+                    : null,
+              ),
+              const SizedBox(height: 20),
+              SegmentedButton<SessionMode>(
+                segments: const [
+                  ButtonSegment(
+                    value: SessionMode.desktop,
+                    label: Text('Desktop'),
+                    icon: Icon(Icons.chat_bubble_outline, size: 17),
+                  ),
+                  ButtonSegment(
+                    value: SessionMode.cli,
+                    label: Text('CLI'),
+                    icon: Icon(Icons.terminal, size: 17),
+                  ),
+                ],
+                selected: {mode},
+                onSelectionChanged: (value) =>
+                    setState(() => mode = value.first),
+              ),
+              const SizedBox(height: 14),
+              const Text(
+                'Both interfaces share the same Claude session. Only one executor is active at a time.',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: GoColors.muted,
+                  height: 1.6,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        onPressed: () {
+          if (form.currentState!.validate()) {
+            Navigator.pop(context, (
+              title: title.text.trim(),
+              cwd: cwd.text.trim(),
+              mode: mode,
+            ));
+          }
+        },
+        child: const Text('Create'),
+      ),
+    ],
+  );
+  @override
+  void dispose() {
+    title.dispose();
+    cwd.dispose();
+    super.dispose();
+  }
+}

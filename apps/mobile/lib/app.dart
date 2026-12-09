@@ -1,0 +1,51 @@
+import 'dart:async';
+
+// Flutter 3.35 compatibility: retain the pre-extraction Material entrypoint.
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import 'native_gateway.dart';
+import 'storage.dart';
+import 'theme.dart';
+import 'ui/workspace_screen.dart';
+import 'workspace_controller.dart';
+
+final workspaceProvider = Provider<WorkspaceController>((ref) {
+  final controller = WorkspaceController(
+    store: DeviceProfileStore(),
+    native: AndroidNativeGateway(),
+  );
+  ref.onDispose(controller.dispose);
+  unawaited(controller.initialize());
+  return controller;
+});
+
+class ClaudeCodeGoApp extends StatelessWidget {
+  const ClaudeCodeGoApp({super.key, this.controller});
+
+  /// Injection keeps smoke tests independent of channels, preferences and network.
+  final WorkspaceController? controller;
+  @override
+  Widget build(BuildContext context) {
+    if (controller != null) return _app(controller!);
+    return Consumer(
+      builder: (context, ref, _) => _app(ref.watch(workspaceProvider)),
+    );
+  }
+
+  Widget _app(WorkspaceController workspace) {
+    return MaterialApp(
+      title: 'Claude Code Go',
+      debugShowCheckedModeBanner: false,
+      theme: buildGoTheme(),
+      themeMode: ThemeMode.dark,
+      home: ListenableBuilder(
+        listenable: workspace,
+        builder: (context, _) => workspace.initialized
+            ? WorkspaceScreen(controller: workspace)
+            : const Scaffold(body: Center(child: CircularProgressIndicator())),
+      ),
+    );
+  }
+}

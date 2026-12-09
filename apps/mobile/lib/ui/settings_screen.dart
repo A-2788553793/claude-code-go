@@ -1,0 +1,661 @@
+import 'dart:async';
+import 'dart:math';
+
+// Flutter 3.35 compatibility: retain the pre-extraction Material entrypoint.
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:uuid/uuid.dart';
+
+import '../models.dart';
+import '../theme.dart';
+import '../workspace_controller.dart';
+
+class SettingsScreen extends StatefulWidget {
+  const SettingsScreen({super.key, required this.controller});
+  final WorkspaceController controller;
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen>
+    with WidgetsBindingObserver {
+  final form = GlobalKey<FormState>();
+  final Map<String, TextEditingController> fields = {};
+  final Set<String> visibleSecrets = {};
+  late String profileId;
+  String authType = 'api-key', permissionMode = 'default';
+  bool saving = false;
+  WorkspaceController get c => widget.controller;
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _load(c.profile);
+  }
+
+  void _load(ConnectionProfile p) {
+    profileId = p.id;
+    authType = p.authType;
+    permissionMode = p.permissionMode;
+    final data = {
+      ...p.toPublicJson(),
+      'bridgeToken': p.bridgeToken,
+      'credential': p.credential,
+      'phoneToken': p.phoneToken.isEmpty ? _token() : p.phoneToken,
+    };
+    for (final key in [
+      'name',
+      'bridgeUrl',
+      'bridgeToken',
+      'baseUrl',
+      'credential',
+      'model',
+      'cwd',
+      'claudeExecutable',
+      'rootfsPath',
+      'bridgePath',
+      'nodePath',
+      'prootPath',
+      'phoneToken',
+    ]) {
+      fields.putIfAbsent(key, TextEditingController.new).text =
+          data[key] as String? ?? '';
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) unawaited(c.refreshNative());
+  }
+
+  String value(String key) => fields[key]!.text.trim();
+  ConnectionProfile _profile() => ConnectionProfile(
+    id: profileId,
+    name: value('name'),
+    bridgeUrl: value('bridgeUrl'),
+    bridgeToken: value('bridgeToken'),
+    baseUrl: value('baseUrl'),
+    authType: authType,
+    credential: value('credential'),
+    model: value('model'),
+    cwd: value('cwd'),
+    claudeExecutable: value('claudeExecutable'),
+    permissionMode: permissionMode,
+    rootfsPath: value('rootfsPath'),
+    bridgePath: value('bridgePath'),
+    nodePath: value('nodePath'),
+    prootPath: value('prootPath'),
+    phoneToken: value('phoneToken'),
+  );
+  Future<bool> _save({bool connect = false}) async {
+    if (!form.currentState!.validate()) return false;
+    setState(() => saving = true);
+    try {
+      await c.saveProfile(_profile());
+      if (connect) await c.connect();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              connect
+                  ? (c.connected
+                        ? 'Connected to bridge'
+                        : 'Profile saved · see connection status')
+                  : 'Profile saved securely',
+            ),
+          ),
+        );
+      }
+      return true;
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Profile was not saved. Check secure storage availability.',
+            ),
+          ),
+        );
+      }
+      return false;
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
+  }
+
+  String _token() {
+    final random = Random.secure();
+    return List.generate(
+      32,
+      (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: c,
+    builder: (context, _) => Scaffold(
+      appBar: AppBar(
+        title: const Text('Settings'),
+        actions: [
+          TextButton(
+            onPressed: saving ? null : () => _save(),
+            child: const Text('Save'),
+          ),
+          const SizedBox(width: 8),
+        ],
+      ),
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 800),
+          child: Form(
+            key: form,
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
+              children: [
+                const Text(
+                  'Make it your workspace.',
+                  style: TextStyle(
+                    fontSize: 26,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: -.7,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'Your bridge. Your model. Your device.',
+                  style: TextStyle(color: GoColors.muted, height: 1.5),
+                ),
+                const SizedBox(height: 24),
+                Row(
+                  children: [
+                    Expanded(
+                      child: DropdownButtonFormField<String>(
+                        isExpanded: true,
+                        key: ValueKey('profile:$profileId'),
+                        initialValue: c.profiles.any((p) => p.id == profileId)
+                            ? profileId
+                            : null,
+                        decoration: const InputDecoration(
+                          labelText: 'Saved profile',
+                        ),
+                        items: c.profiles
+                            .map(
+                              (p) => DropdownMenuItem(
+                                value: p.id,
+                                child: Text(p.name),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: saving
+                            ? null
+                            : (id) async {
+                                if (id == null) return;
+                                final selected = c.profiles.firstWhere(
+                                  (p) => p.id == id,
+                                );
+                                await c.selectProfile(selected);
+                                if (mounted) setState(() => _load(selected));
+                              },
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    IconButton.filledTonal(
+                      tooltip: 'New profile',
+                      onPressed: saving
+                          ? null
+                          : () => setState(() {
+                              _load(
+                                ConnectionProfile(
+                                  id: const Uuid().v4(),
+                                  name: 'New workspace',
+                                  bridgeToken: _token(),
+                                  phoneToken: _token(),
+                                ),
+                              );
+                            }),
+                      icon: const Icon(Icons.add),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                _field('name', 'Profile name', required: true),
+                _section(
+                  'CONNECTION',
+                  'The bridge must already be running, or start it below.',
+                ),
+                _field(
+                  'bridgeUrl',
+                  'Bridge URL',
+                  hint: 'http://127.0.0.1:8765',
+                  url: true,
+                ),
+                _field(
+                  'bridgeToken',
+                  'Bridge token',
+                  secret: true,
+                  required: true,
+                  generate: true,
+                ),
+                const Text(
+                  'Tokens are sent in Authorization headers, never URL query strings.',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: GoColors.muted,
+                    height: 1.5,
+                  ),
+                ),
+                _section(
+                  'MODEL & RELAY',
+                  'A saved credential is applied to the bridge on Connect.',
+                ),
+                _field('baseUrl', 'Anthropic-compatible base URL', url: true),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 14),
+                  child: DropdownButtonFormField<String>(
+                    isExpanded: true,
+                    key: ValueKey('auth:$profileId:$authType'),
+                    initialValue: authType,
+                    decoration: const InputDecoration(
+                      labelText: 'Relay authentication',
+                    ),
+                    items: const [
+                      DropdownMenuItem(
+                        value: 'api-key',
+                        child: Text('API key · x-api-key'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'bearer',
+                        child: Text('Auth token · Bearer'),
+                      ),
+                    ],
+                    onChanged: (value) => setState(() => authType = value!),
+                  ),
+                ),
+                _field(
+                  'credential',
+                  authType == 'bearer' ? 'Relay auth token' : 'Relay API key',
+                  secret: true,
+                ),
+                _field('model', 'Model identifier', required: true),
+                _field('cwd', 'Default workspace path', required: true),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 14),
+                  child: DropdownButtonFormField<String>(
+                    isExpanded: true,
+                    key: ValueKey('permission:$profileId:$permissionMode'),
+                    initialValue: permissionMode,
+                    decoration: const InputDecoration(
+                      labelText: 'Tool permissions',
+                    ),
+                    items: const [
+                      DropdownMenuItem(
+                        value: 'default',
+                        child: Text('Ask for permission'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'acceptEdits',
+                        child: Text('Accept file edits'),
+                      ),
+                    ],
+                    onChanged: (value) =>
+                        setState(() => permissionMode = value!),
+                  ),
+                ),
+                _field(
+                  'claudeExecutable',
+                  'Claude executable (optional)',
+                  hint: '/usr/local/bin/claude',
+                ),
+                const SizedBox(height: 4),
+                FilledButton.icon(
+                  onPressed: saving || c.busy
+                      ? null
+                      : () => _save(connect: true),
+                  icon: const Icon(Icons.link),
+                  label: Text(saving ? 'Saving…' : 'Save & connect'),
+                ),
+                _section(
+                  'PHONE CAPABILITIES',
+                  'Access is granted through Android system dialogs. Root is independent of Desktop / CLI mode.',
+                ),
+                _capability(
+                  'Accessibility',
+                  'UI tree, gestures and global keys',
+                  'accessibility',
+                  Icons.touch_app_outlined,
+                  'Open settings',
+                  () => c.nativeAction('openAccessibilitySettings'),
+                ),
+                _capability(
+                  'Screen capture',
+                  'Accessibility screenshot or MediaProjection',
+                  'screenshot',
+                  Icons.screenshot_outlined,
+                  'Request',
+                  () => c.nativeAction('requestScreenCapture'),
+                ),
+                _capability(
+                  'Shizuku',
+                  'Optional shell-identity UserService',
+                  'shizuku',
+                  Icons.developer_mode_outlined,
+                  'Request',
+                  () => c.nativeAction('requestShizuku'),
+                ),
+                _capability(
+                  'Root service',
+                  'Optional Android host root · not PRoot root',
+                  'root',
+                  Icons.admin_panel_settings_outlined,
+                  'Request',
+                  () => c.nativeAction('requestRoot'),
+                ),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    onPressed: c.refreshNative,
+                    icon: const Icon(Icons.refresh, size: 16),
+                    label: const Text('Refresh capabilities'),
+                  ),
+                ),
+                _section(
+                  'LOCAL RUNTIME',
+                  'Use an existing Ubuntu / PRoot installation. No runtime or Claude binary is silently downloaded.',
+                ),
+                _field(
+                  'phoneToken',
+                  'Phone RPC token',
+                  secret: true,
+                  required: true,
+                  generate: true,
+                ),
+                _field(
+                  'rootfsPath',
+                  'Ubuntu rootfs path (optional)',
+                  hint: '/data/user/0/…/ubuntu',
+                ),
+                _field(
+                  'bridgePath',
+                  'Compiled bridge entry path',
+                  hint: '/workspace/packages/bridge/dist/main.js',
+                ),
+                _field(
+                  'nodePath',
+                  'Node executable (optional)',
+                  hint: '/usr/bin/node',
+                ),
+                _field('prootPath', 'PRoot executable (optional)'),
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: GoColors.panel,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            Icons.circle,
+                            size: 8,
+                            color: c.runtime['running'] == true
+                                ? GoColors.green
+                                : GoColors.muted,
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            c.runtime['running'] == true
+                                ? 'Runtime running'
+                                : 'Runtime stopped',
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                        ],
+                      ),
+                      if (c.runtime['message'] is String) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          c.runtime['message'] as String,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: GoColors.muted,
+                            height: 1.5,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    FilledButton.tonalIcon(
+                      onPressed: c.busy || saving
+                          ? null
+                          : () async {
+                              if (await _save()) await c.startLocalRuntime();
+                            },
+                      icon: const Icon(Icons.play_arrow),
+                      label: const Text('Start phone RPC + runtime'),
+                    ),
+                    OutlinedButton(
+                      onPressed: c.busy
+                          ? null
+                          : () => c.nativeAction('stopRuntime'),
+                      child: const Text('Stop runtime'),
+                    ),
+                    OutlinedButton(
+                      onPressed: c.busy || saving
+                          ? null
+                          : () async {
+                              if (await _save()) {
+                                await c.nativeAction('startPhoneRpc', {
+                                  'token': c.profile.phoneToken,
+                                  'port': 8766,
+                                });
+                              }
+                            },
+                      child: const Text('Start phone RPC only'),
+                    ),
+                    TextButton(
+                      onPressed: c.busy
+                          ? null
+                          : () => c.nativeAction('stopPhoneRpc'),
+                      child: const Text('Stop phone RPC'),
+                    ),
+                  ],
+                ),
+                if (c.error != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 16),
+                    child: Text(
+                      c.error!,
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
+                        height: 1.5,
+                      ),
+                    ),
+                  ),
+                const SizedBox(height: 28),
+                const Divider(),
+                const SizedBox(height: 12),
+                const Text(
+                  'Claude Code Go',
+                  style: TextStyle(fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 4),
+                const Text(
+                  'Independent client · protocol v1 · 0.1.0\nNative capabilities and model compatibility require device verification.',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: GoColors.muted,
+                    height: 1.6,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+
+  Widget _section(String title, String subtitle) => Padding(
+    padding: const EdgeInsets.only(top: 26, bottom: 16),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          title,
+          style: const TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 1.8,
+            color: GoColors.amber,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          subtitle,
+          style: const TextStyle(
+            fontSize: 12,
+            height: 1.6,
+            color: GoColors.muted,
+          ),
+        ),
+      ],
+    ),
+  );
+  Widget _field(
+    String key,
+    String label, {
+    bool secret = false,
+    bool required = false,
+    bool url = false,
+    bool generate = false,
+    String? hint,
+  }) => Padding(
+    padding: const EdgeInsets.only(bottom: 14),
+    child: TextFormField(
+      controller: fields[key],
+      obscureText: secret && !visibleSecrets.contains(key),
+      autocorrect: !secret && !url,
+      enableSuggestions: !secret,
+      keyboardType: url ? TextInputType.url : TextInputType.text,
+      decoration: InputDecoration(
+        labelText: label,
+        hintText: hint,
+        prefixIcon: secret ? const Icon(Icons.lock_outline, size: 18) : null,
+        suffixIcon: secret
+            ? Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (generate)
+                    IconButton(
+                      tooltip: 'Generate token',
+                      onPressed: () => fields[key]!.text = _token(),
+                      icon: const Icon(Icons.refresh, size: 18),
+                    ),
+                  IconButton(
+                    tooltip: visibleSecrets.contains(key)
+                        ? 'Hide secret'
+                        : 'Show secret',
+                    onPressed: () => setState(() {
+                      if (visibleSecrets.contains(key)) {
+                        visibleSecrets.remove(key);
+                      } else {
+                        visibleSecrets.add(key);
+                      }
+                    }),
+                    icon: Icon(
+                      visibleSecrets.contains(key)
+                          ? Icons.visibility_off_outlined
+                          : Icons.visibility_outlined,
+                      size: 18,
+                    ),
+                  ),
+                ],
+              )
+            : null,
+      ),
+      validator: (text) {
+        final value = text?.trim() ?? '';
+        if (required && value.isEmpty) return 'Enter $label';
+        if (url) {
+          final uri = Uri.tryParse(value);
+          if (uri == null ||
+              !['http', 'https'].contains(uri.scheme) ||
+              uri.host.isEmpty ||
+              uri.userInfo.isNotEmpty ||
+              uri.hasQuery ||
+              uri.hasFragment) {
+            return 'Enter an http(s) URL without credentials, query or fragment';
+          }
+        }
+        return null;
+      },
+    ),
+  );
+  Widget _capability(
+    String title,
+    String subtitle,
+    String key,
+    IconData icon,
+    String action,
+    Future<void> Function() onTap,
+  ) {
+    final enabled = c.capabilities[key] == true;
+    return Card(
+      margin: const EdgeInsets.only(bottom: 8),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Row(
+          children: [
+            Icon(
+              icon,
+              size: 22,
+              color: enabled ? GoColors.green : GoColors.muted,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    enabled
+                        ? 'Available · $subtitle'
+                        : 'Not active · $subtitle',
+                    style: const TextStyle(
+                      fontSize: 11,
+                      color: GoColors.muted,
+                      height: 1.5,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 6),
+            TextButton(onPressed: c.busy ? null : onTap, child: Text(action)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    for (final field in fields.values) {
+      field.dispose();
+    }
+    super.dispose();
+  }
+}
