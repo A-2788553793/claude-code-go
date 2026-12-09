@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:xterm/xterm.dart';
 
 import '../bridge_client.dart';
+import '../localization.dart';
 import '../models.dart';
 import '../theme.dart';
 
@@ -31,6 +32,8 @@ class _TerminalPaneState extends State<TerminalPane> {
   int generation = 0, attempts = 0, cols = 80, rows = 24;
   bool connected = false, exited = false, ctrl = false;
   String status = 'Connecting to PTY…';
+  Map<String, Object?> statusParams = const {};
+  bool rawStatus = false;
   @override
   void initState() {
     super.initState();
@@ -71,11 +74,13 @@ class _TerminalPaneState extends State<TerminalPane> {
     final current = ++generation;
     connected = false;
     if (mounted) {
-      setState(
-        () => status = attempts == 0
+      setState(() {
+        rawStatus = false;
+        statusParams = const {};
+        status = attempts == 0
             ? 'Connecting to PTY…'
-            : 'Reconnecting to existing PTY…',
-      );
+            : 'Reconnecting to existing PTY…';
+      });
     }
     try {
       final next = widget.client.terminalSocket(widget.sessionId);
@@ -94,20 +99,28 @@ class _TerminalPaneState extends State<TerminalPane> {
             if (event['type'] == 'exit') {
               exited = true;
               connected = false;
-              setState(
-                () => status = 'Process exited · code ${event['exitCode']}',
-              );
+              setState(() {
+                rawStatus = false;
+                status = 'Process exited · code {code}';
+                statusParams = {'code': event['exitCode']};
+              });
             }
             if (event['type'] == 'error') {
-              setState(
-                () => status =
+              setState(() {
+                final message =
                     objectMap(event['error'])['message'] as String? ??
-                    event['message'] as String? ??
-                    'PTY error',
-              );
+                    event['message'] as String?;
+                rawStatus = message != null;
+                statusParams = const {};
+                status = message ?? 'PTY error';
+              });
             }
           } catch (_) {
-            setState(() => status = 'Invalid terminal frame ignored');
+            setState(() {
+              rawStatus = false;
+              statusParams = const {};
+              status = 'Invalid terminal frame ignored';
+            });
           }
         },
         onError: (Object _) => _reconnect(current),
@@ -121,7 +134,9 @@ class _TerminalPaneState extends State<TerminalPane> {
       setState(() {
         connected = true;
         attempts = 0;
-        status = 'Live PTY · $cols×$rows';
+        rawStatus = false;
+        status = 'Live PTY · {cols}×{rows}';
+        statusParams = {'cols': cols, 'rows': rows};
       });
       next.send({'type': 'resize', 'cols': cols, 'rows': rows});
     } catch (_) {
@@ -138,6 +153,8 @@ class _TerminalPaneState extends State<TerminalPane> {
     }
     setState(() {
       connected = false;
+      rawStatus = false;
+      statusParams = const {};
       status = 'PTY disconnected · input paused';
     });
     final seconds = [1, 2, 4, 8, 16][attempts.clamp(0, 4)];
@@ -169,7 +186,7 @@ class _TerminalPaneState extends State<TerminalPane> {
             const SizedBox(width: 8),
             Expanded(
               child: Text(
-                status,
+                rawStatus ? status : tr(context, status, statusParams),
                 style: const TextStyle(fontSize: 11, color: GoColors.muted),
               ),
             ),
@@ -228,7 +245,7 @@ class _TerminalPaneState extends State<TerminalPane> {
               _key('→', '\x1b[C'),
               _key('Enter', '\r'),
               IconButton(
-                tooltip: 'Show keyboard',
+                tooltip: tr(context, 'Show keyboard'),
                 onPressed: focus.requestFocus,
                 icon: const Icon(Icons.keyboard_outlined),
               ),
@@ -252,7 +269,7 @@ class _TerminalPaneState extends State<TerminalPane> {
             }
           : null,
       child: Text(
-        label,
+        tr(context, label),
         style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
       ),
     ),

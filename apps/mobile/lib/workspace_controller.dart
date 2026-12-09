@@ -19,7 +19,44 @@ class WorkspaceController extends ChangeNotifier {
     required this.store,
     required this.native,
     BridgeFactory? bridgeFactory,
-  }) : _bridgeFactory = bridgeFactory ?? BridgeClient.new;
+    LanguageStore? languageStore,
+  }) : languageStore = languageStore ?? DeviceLanguageStore(),
+       _bridgeFactory = bridgeFactory ?? BridgeClient.new;
+  final LanguageStore languageStore;
+  String _languageCode = 'zh', _persistedLanguageCode = 'zh';
+  int _languageGeneration = 0;
+  Future<void> _languageWrites = Future<void>.value();
+  String get languageCode => _languageCode;
+
+  /// Change only presentation; do not reconnect or replace the current workspace.
+  Future<void> setLanguage(String code) async {
+    if (code != 'zh' && code != 'en') {
+      throw ArgumentError.value(code, 'code', 'Supported languages: zh, en');
+    }
+    if (_disposed || code == _languageCode) return;
+    final generation = ++_languageGeneration;
+    _languageCode = code;
+    _notify();
+    // Serialize writes so rapid selections are also durable in selection order.
+    final write = _languageWrites.then((_) async {
+      await languageStore.save(code);
+      _persistedLanguageCode = code;
+    });
+    _languageWrites = write.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    try {
+      await write;
+    } catch (_) {
+      if (!_disposed && generation == _languageGeneration) {
+        _languageCode = _persistedLanguageCode;
+        error = 'Language preference could not be saved. Please try again.';
+        _notify();
+      }
+    }
+  }
+
   final ProfileStore store;
   final NativeGateway native;
   final BridgeFactory _bridgeFactory;
@@ -55,6 +92,14 @@ class WorkspaceController extends ChangeNotifier {
       timeline?.status == 'running' ? 'running' : session?.status ?? 'idle';
 
   Future<void> initialize() async {
+    try {
+      final saved = await languageStore.load();
+      _languageCode = saved == 'en' ? 'en' : 'zh';
+    } catch (_) {
+      // A damaged/missing locale preference must not block secure profile loading.
+      _languageCode = 'zh';
+    }
+    _persistedLanguageCode = _languageCode;
     try {
       profiles = await store.load();
       if (profiles.isEmpty) profiles = [ConnectionProfile(id: _uuid.v4())];

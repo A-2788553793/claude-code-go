@@ -62,6 +62,7 @@ void main() {
     final c = WorkspaceController(
       store: MemoryProfileStore(),
       native: TestNative(),
+      languageStore: MemoryLanguageStore('en'),
     );
     await c.initialize();
     c.sessions = [

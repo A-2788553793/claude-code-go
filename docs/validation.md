@@ -19,12 +19,19 @@ Ubuntu 24.04 / Android proot，Linux ARM64，Node 24.22.1、pnpm 10.33.1、Java 
 | 官方 CLI stream-json | 合成端点通过 | 真正运行官方 CLI，接收临时回环 Messages SSE；10 条 CLI 事件 |
 | 官方 Agent SDK | 合成端点通过 | 真正运行官方 SDK/CLI 子进程并得到合成回答；10 条 SDK 消息 |
 | Bridge → 官方核心 | 合成端点通过 | 真 Fastify HTTP handlers → 实际 Agent SDK → 官方 CLI → 回环 SSE，恢复出 user_message/text_delta/assistant_message/result 等 12 条持久事件 |
-| Flutter | 通过 | Flutter 3.50.2 / Dart 3.14.2；flutter analyze --no-pub 为 0 issues；flutter test --no-pub --concurrency=1 为 22/22；覆盖 reducer/HTTP/Controller 与 390×844 手机设置、1280×900 平板对话零溢出；另有纯 Dart reducer smoke 通过 |
+| Flutter | 44/44 通过 | Flutter 3.50.2 / Dart 3.14.2；0.1.1 完整 flutter test --no-pub --concurrency=1 为 44/44，纯 Dart reducer smoke 和 25 个 Dart 文件格式检查通过；覆盖原有 reducer/HTTP/Controller 与中英手机、平板布局。0.1.0 的完整静态分析为 0 issues；本次静态分析由 CI 完整执行 |
+| 界面语言 | 新增 22/22 通过 | 13 个偏好存储/回退/并发用例，6 个词库/占位符用例，3 个真实 widget 用例：英文系统下默认简体中文、390×844/1280×900 双向切换、Material 控件语言、重启恢复、无效 URL 不妨碍切换、未保存设置/连接/凭据/用户与模型原文保持 |
 | 界面预览 | 1/1 通过 | 独立 Flutter capture test 实际渲染 860×1864 PNG，标注 OFFLINE PREVIEW / SYNTHETIC DATA；截图专用字体加载不进入生产 App |
 | Kotlin 原生 | API 参考编译通过 | kotlinc 2.1.0 + Android 14 API 参考 jar + 同引擎真实 Flutter embedding + Shizuku 13.1.5 + libsu 6.0.0 + AIDL 生成接口；只有 aapt 生成的 R.drawable 常量使用编译占位，不替代业务 API。纯 JVM JUnit 9/9，XML 解析通过；这不是 APK/真机验证 |
-| Android APK | 尚未构建 | 实际 flutter doctor -v 确认 Android SDK 未安装；已提供 Flutter 3.50.2 / AGP 9.3.1 / Kotlin 2.4.20 / Gradle 9.5.0 的 GitHub Actions ARM64 debug 构建与原生 JUnit 工作流，未执行远端 CI |
+| Android APK | 0.1.0 CI 通过 | [GitHub Actions 48367134280](https://github.com/A-2788553793/claude-code-go/actions/runs/48367134280)（提交 abb133b）已完成 ARM64 Debug 打包和真实 Gradle 原生单元测试；下载后 APK v2 签名、包名、API 26 下限、ARM64 引擎 ELF、ZIP CRC 与 SHA-256 校验通过。Flutter 3.50.2 / AGP 9.3.1 / Kotlin 2.4.20 / Gradle 9.5.0；本机仍未安装完整 Android SDK，这不是系统权限/真机功能验收 |
 
 本地合成测试只发起三个到测试服务的 POST /v1/messages，不是用户真实中转、真实模型响应或 Android 系统权限执行证据。测试令牌固定为无效的 fixture 值；配置目录临时隔离并在退出时清理。
+
+## 0.1.1 语言实现补充
+
+- 界面默认简体中文，设置首项提供「简体中文 / English」，即时生效并单独保存语言偏好；不触发连接配置保存、表单校验或 Bridge 重连。
+- 中文词库含 163 个界面模板，覆盖工作区、设置、文件页、工具审批、状态与终端控制标签；参数一次替换，保留路径、代码、消息正文和原始 PTY 内容。
+- 本机限定目录静态分析连续 9 分钟只显示进度、没有源码诊断，已结束进程而未调整 SDK 或分析规则；不将这次中断计作通过，以 GitHub CI 的完整 analyze 结果为准。
 
 ## 可复现命令
 

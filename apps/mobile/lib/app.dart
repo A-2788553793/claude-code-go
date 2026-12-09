@@ -4,6 +4,9 @@ import 'dart:async';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+
+import 'localization.dart';
 
 import 'native_gateway.dart';
 import 'storage.dart';
@@ -35,14 +38,17 @@ class ClaudeCodeGoApp extends StatelessWidget {
   }
 
   Widget _app(WorkspaceController workspace) {
-    return MaterialApp(
-      title: 'Claude Code Go',
-      debugShowCheckedModeBanner: false,
-      theme: buildGoTheme(),
-      themeMode: ThemeMode.dark,
-      home: ListenableBuilder(
-        listenable: workspace,
-        builder: (context, _) => workspace.initialized
+    return ListenableBuilder(
+      listenable: workspace,
+      builder: (context, _) => MaterialApp(
+        title: 'Claude Code Go',
+        debugShowCheckedModeBanner: false,
+        locale: appLocale(workspace.languageCode),
+        supportedLocales: supportedAppLocales,
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
+        theme: buildGoTheme(),
+        themeMode: ThemeMode.dark,
+        home: workspace.initialized
             ? WorkspaceScreen(controller: workspace)
             : const Scaffold(body: Center(child: CircularProgressIndicator())),
       ),

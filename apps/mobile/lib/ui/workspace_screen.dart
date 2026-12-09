@@ -5,6 +5,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../localization.dart';
 import '../models.dart';
 import '../theme.dart';
 import '../workspace_controller.dart';
@@ -79,17 +80,17 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             ),
             actions: [
               IconButton(
-                tooltip: 'Workspace files',
+                tooltip: tr(context, 'Workspace files'),
                 onPressed: c.connected && c.session != null ? _files : null,
                 icon: const Icon(Icons.folder_outlined, size: 21),
               ),
               IconButton(
-                tooltip: 'New session',
+                tooltip: tr(context, 'New session'),
                 onPressed: c.connected && !c.busy ? _create : null,
                 icon: const Icon(Icons.add_box_outlined, size: 21),
               ),
               IconButton(
-                tooltip: 'Settings',
+                tooltip: tr(context, 'Settings'),
                 onPressed: _settings,
                 icon: const Icon(Icons.tune_outlined, size: 21),
               ),
@@ -152,10 +153,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         c.connection == BridgeConnection.connecting ||
         c.connection == BridgeConnection.reconnecting;
     final label = switch (c.connection) {
-      BridgeConnection.connected => 'Connected',
-      BridgeConnection.connecting => 'Connecting…',
-      BridgeConnection.reconnecting => 'Reconnecting…',
-      BridgeConnection.disconnected => 'Not connected',
+      BridgeConnection.connected => tr(context, 'Connected'),
+      BridgeConnection.connecting => tr(context, 'Connecting…'),
+      BridgeConnection.reconnecting => tr(context, 'Reconnecting…'),
+      BridgeConnection.disconnected => tr(context, 'Not connected'),
     };
     return Container(
       padding: const EdgeInsets.fromLTRB(20, 6, 12, 8),
@@ -206,7 +207,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                     }
                   },
             child: Text(
-              c.connected || connecting ? 'Disconnect' : 'Connect',
+              c.connected || connecting
+                  ? tr(context, 'Disconnect')
+                  : tr(context, 'Connect'),
               style: const TextStyle(fontSize: 12),
             ),
           ),
@@ -227,7 +230,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             child: Padding(
               padding: const EdgeInsets.symmetric(vertical: 12),
               child: Text(
-                c.error!,
+                tr(context, c.error!),
                 maxLines: 4,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(fontSize: 12, height: 1.5),
@@ -235,7 +238,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             ),
           ),
           IconButton(
-            tooltip: 'Dismiss error',
+            tooltip: tr(context, 'Dismiss error'),
             onPressed: c.dismissError,
             icon: const Icon(Icons.close, size: 18),
           ),
@@ -277,7 +280,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         ),
         const SizedBox(width: 12),
         Tooltip(
-          message: 'Switch interface · stops current execution before resuming',
+          message: tr(
+            context,
+            'Switch interface · stops current execution before resuming',
+          ),
           child: SegmentedButton<SessionMode>(
             showSelectedIcon: false,
             style: SegmentedButton.styleFrom(
@@ -285,13 +291,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
               padding: const EdgeInsets.symmetric(horizontal: 10),
               textStyle: const TextStyle(fontSize: 11),
             ),
-            segments: const [
+            segments: [
               ButtonSegment(
                 value: SessionMode.desktop,
-                icon: Icon(Icons.chat_bubble_outline, size: 15),
-                label: Text('Desktop'),
+                icon: const Icon(Icons.chat_bubble_outline, size: 15),
+                label: Text(tr(context, 'Desktop')),
               ),
-              ButtonSegment(
+              const ButtonSegment(
                 value: SessionMode.cli,
                 icon: Icon(Icons.terminal, size: 15),
                 label: Text('CLI'),
@@ -316,15 +322,15 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           children: [
             _logo(38),
             const SizedBox(width: 12),
-            const Expanded(
+            Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'YOUR WORKSPACE',
+                    tr(context, 'YOUR WORKSPACE'),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
+                    style: const TextStyle(
                       fontSize: 10,
                       letterSpacing: 1.5,
                       color: GoColors.muted,
@@ -332,10 +338,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                   ),
                   SizedBox(height: 4),
                   Text(
-                    'Build from anywhere',
+                    tr(context, 'Build from anywhere'),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                    ),
                   ),
                 ],
               ),
@@ -353,7 +362,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                 }
               : null,
           icon: const Icon(Icons.add, size: 18),
-          label: const Text('New session'),
+          label: Text(tr(context, 'New session')),
         ),
       ),
       const SizedBox(height: 26),
@@ -361,10 +370,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         padding: const EdgeInsets.only(left: 22, right: 12),
         child: Row(
           children: [
-            const Expanded(
+            Expanded(
               child: Text(
-                'SESSIONS',
-                style: TextStyle(
+                tr(context, 'SESSIONS'),
+                style: const TextStyle(
                   fontSize: 10,
                   letterSpacing: 1.8,
                   color: GoColors.muted,
@@ -373,7 +382,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
               ),
             ),
             IconButton(
-              tooltip: 'Refresh sessions',
+              tooltip: tr(context, 'Refresh sessions'),
               visualDensity: VisualDensity.compact,
               onPressed: c.connected && !c.busy ? c.refreshSessions : null,
               icon: const Icon(Icons.refresh, size: 17),
@@ -383,11 +392,14 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       ),
       Expanded(
         child: c.sessions.isEmpty
-            ? const Padding(
-                padding: EdgeInsets.all(22),
+            ? Padding(
+                padding: const EdgeInsets.all(22),
                 child: Text(
-                  'Your sessions will appear here after connecting.',
-                  style: TextStyle(
+                  tr(
+                    context,
+                    'Your sessions will appear here after connecting.',
+                  ),
+                  style: const TextStyle(
                     color: GoColors.muted,
                     fontSize: 12,
                     height: 1.6,
@@ -421,7 +433,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                         style: const TextStyle(fontSize: 13),
                       ),
                       subtitle: Text(
-                        session.status == 'running' ? 'Working…' : session.cwd,
+                        session.status == 'running'
+                            ? tr(context, 'Working…')
+                            : session.cwd,
                         style: const TextStyle(
                           fontSize: 10,
                           color: GoColors.muted,
@@ -470,9 +484,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           children: [
             _logo(64),
             const SizedBox(height: 28),
-            const Text(
-              'Good ideas don’t\nwait for a desk.',
-              style: TextStyle(
+            Text(
+              tr(context, 'Good ideas don’t\nwait for a desk.'),
+              style: const TextStyle(
                 fontSize: 36,
                 fontWeight: FontWeight.w500,
                 height: 1.15,
@@ -480,9 +494,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
               ),
             ),
             const SizedBox(height: 18),
-            const Text(
-              'A quiet space to build with Claude Code.\nConnect your runtime, open a workspace, and pick up where you left off.',
-              style: TextStyle(
+            Text(
+              tr(
+                context,
+                'A quiet space to build with Claude Code.\nConnect your runtime, open a workspace, and pick up where you left off.',
+              ),
+              style: const TextStyle(
                 fontSize: 15,
                 color: GoColors.muted,
                 height: 1.7,
@@ -493,30 +510,38 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
               onPressed: c.connected ? _create : _settings,
               icon: Icon(c.connected ? Icons.add : Icons.tune, size: 18),
               label: Text(
-                c.connected ? 'Create a session' : 'Set up connection',
+                c.connected
+                    ? tr(context, 'Create a session')
+                    : tr(context, 'Set up connection'),
               ),
             ),
             const SizedBox(height: 36),
-            const Wrap(
+            Wrap(
               spacing: 18,
               runSpacing: 12,
               children: [
                 _Feature(
                   icon: Icons.chat_bubble_outline,
-                  label: 'Desktop workspace',
+                  label: tr(context, 'Desktop workspace'),
                 ),
-                _Feature(icon: Icons.terminal, label: 'Real CLI terminal'),
+                _Feature(
+                  icon: Icons.terminal,
+                  label: tr(context, 'Real CLI terminal'),
+                ),
                 _Feature(
                   icon: Icons.phone_android,
-                  label: 'Native phone tools',
+                  label: tr(context, 'Native phone tools'),
                 ),
               ],
             ),
             const SizedBox(height: 32),
             Text(
               c.connected
-                  ? 'Bridge ready · no session selected'
-                  : 'Not connected · connect to load your workspace',
+                  ? tr(context, 'Bridge ready · no session selected')
+                  : tr(
+                      context,
+                      'Not connected · connect to load your workspace',
+                    ),
               style: const TextStyle(fontSize: 11, color: GoColors.muted),
             ),
           ],
@@ -531,12 +556,15 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       children: [
         const Icon(Icons.terminal, size: 36, color: GoColors.muted),
         const SizedBox(height: 14),
-        const Text(
-          'Connect to resume the terminal',
-          style: TextStyle(color: GoColors.muted),
+        Text(
+          tr(context, 'Connect to resume the terminal'),
+          style: const TextStyle(color: GoColors.muted),
         ),
         const SizedBox(height: 14),
-        OutlinedButton(onPressed: c.connect, child: const Text('Connect')),
+        OutlinedButton(
+          onPressed: c.connect,
+          child: Text(tr(context, 'Connect')),
+        ),
       ],
     ),
   );
@@ -556,9 +584,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                 size: 32,
               ),
               const SizedBox(height: 18),
-              const Text(
-                'What are we building?',
-                style: TextStyle(
+              Text(
+                tr(context, 'What are we building?'),
+                style: const TextStyle(
                   fontSize: 24,
                   fontWeight: FontWeight.w500,
                   letterSpacing: -.5,
@@ -566,7 +594,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
               ),
               const SizedBox(height: 10),
               Text(
-                'Claude will work in ${c.session!.cwd}',
+                tr(context, 'Claude will work in {path}', {
+                  'path': c.session!.cwd,
+                }),
                 textAlign: TextAlign.center,
                 style: const TextStyle(
                   color: GoColors.muted,
@@ -652,8 +682,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                             style: const TextStyle(fontSize: 14, height: 1.6),
                             decoration: InputDecoration(
                               hintText: c.connected
-                                  ? 'Ask Claude to build something…'
-                                  : 'Connect to send a message',
+                                  ? tr(
+                                      context,
+                                      'Ask Claude to build something…',
+                                    )
+                                  : tr(context, 'Connect to send a message'),
                               border: InputBorder.none,
                               enabledBorder: InputBorder.none,
                               focusedBorder: InputBorder.none,
@@ -688,7 +721,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                           ),
                           if (c.executionStatus == 'running')
                             IconButton.filledTonal(
-                              tooltip: 'Interrupt execution',
+                              tooltip: tr(context, 'Interrupt execution'),
                               onPressed: c.busy || !c.connected
                                   ? null
                                   : c.interrupt,
@@ -696,7 +729,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                             )
                           else
                             IconButton.filled(
-                              tooltip: 'Send message',
+                              tooltip: tr(context, 'Send message'),
                               onPressed: c.connected && !c.sending
                                   ? _send
                                   : null,
@@ -722,8 +755,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                 children: [
                   Text(
                     c.executionStatus == 'running'
-                        ? 'Claude is working · interrupt any time'
-                        : 'Tool permissions stay in your hands',
+                        ? tr(context, 'Claude is working · interrupt any time')
+                        : tr(context, 'Tool permissions stay in your hands'),
                     style: const TextStyle(fontSize: 10, color: GoColors.muted),
                   ),
                   if (c.timeline?.costUsd != null)
@@ -834,7 +867,7 @@ class _CreateSessionDialogState extends State<_CreateSessionDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('New session'),
+    title: Text(tr(context, 'New session')),
     content: SizedBox(
       width: 420,
       child: SingleChildScrollView(
@@ -847,29 +880,31 @@ class _CreateSessionDialogState extends State<_CreateSessionDialog> {
               TextFormField(
                 controller: title,
                 autofocus: true,
-                decoration: const InputDecoration(
-                  labelText: 'Session name',
-                  hintText: 'A new idea',
+                decoration: InputDecoration(
+                  labelText: tr(context, 'Session name'),
+                  hintText: tr(context, 'A new idea'),
                 ),
               ),
               const SizedBox(height: 16),
               TextFormField(
                 controller: cwd,
-                decoration: const InputDecoration(labelText: 'Workspace path'),
+                decoration: InputDecoration(
+                  labelText: tr(context, 'Workspace path'),
+                ),
                 validator: (value) =>
                     value == null || !value.trim().startsWith('/')
-                    ? 'Enter an absolute workspace path'
+                    ? tr(context, 'Enter an absolute workspace path')
                     : null,
               ),
               const SizedBox(height: 20),
               SegmentedButton<SessionMode>(
-                segments: const [
+                segments: [
                   ButtonSegment(
                     value: SessionMode.desktop,
-                    label: Text('Desktop'),
-                    icon: Icon(Icons.chat_bubble_outline, size: 17),
+                    label: Text(tr(context, 'Desktop')),
+                    icon: const Icon(Icons.chat_bubble_outline, size: 17),
                   ),
-                  ButtonSegment(
+                  const ButtonSegment(
                     value: SessionMode.cli,
                     label: Text('CLI'),
                     icon: Icon(Icons.terminal, size: 17),
@@ -880,9 +915,12 @@ class _CreateSessionDialogState extends State<_CreateSessionDialog> {
                     setState(() => mode = value.first),
               ),
               const SizedBox(height: 14),
-              const Text(
-                'Both interfaces share the same Claude session. Only one executor is active at a time.',
-                style: TextStyle(
+              Text(
+                tr(
+                  context,
+                  'Both interfaces share the same Claude session. Only one executor is active at a time.',
+                ),
+                style: const TextStyle(
                   fontSize: 12,
                   color: GoColors.muted,
                   height: 1.6,
@@ -896,7 +934,7 @@ class _CreateSessionDialogState extends State<_CreateSessionDialog> {
     actions: [
       TextButton(
         onPressed: () => Navigator.pop(context),
-        child: const Text('Cancel'),
+        child: Text(tr(context, 'Cancel')),
       ),
       FilledButton(
         onPressed: () {
@@ -908,7 +946,7 @@ class _CreateSessionDialogState extends State<_CreateSessionDialog> {
             ));
           }
         },
-        child: const Text('Create'),
+        child: Text(tr(context, 'Create')),
       ),
     ],
   );

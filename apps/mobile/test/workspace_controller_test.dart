@@ -41,6 +41,7 @@ void main() {
     final c = WorkspaceController(
       store: MemoryProfileStore(),
       native: TestNative(),
+      languageStore: MemoryLanguageStore('en'),
       bridgeFactory: (_) {
         called = true;
         throw StateError('Should not connect');
@@ -62,6 +63,7 @@ void main() {
           const ConnectionProfile(id: 'p', bridgeToken: 'secret'),
         ]),
         native: TestNative(),
+        languageStore: MemoryLanguageStore('en'),
         bridgeFactory: (p) => BridgeClient(
           p,
           socketFactory: (_, _) => socket,
@@ -137,6 +139,7 @@ void main() {
             const ConnectionProfile(id: 'p', bridgeToken: 'secret'),
           ]),
           native: TestNative(),
+          languageStore: MemoryLanguageStore('en'),
           bridgeFactory: (p) => BridgeClient(
             p,
             socketFactory: (_, _) => socket,
@@ -214,6 +217,7 @@ void main() {
           ),
         ]),
         native: native,
+        languageStore: MemoryLanguageStore('en'),
       );
       await c.initialize();
       await c.startLocalRuntime();

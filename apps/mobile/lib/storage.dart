@@ -79,6 +79,44 @@ class DeviceProfileStore implements ProfileStore {
   }
 }
 
+/// Global interface language is independent of connection profiles and secrets.
+abstract interface class LanguageStore {
+  Future<String?> load();
+  Future<void> save(String languageCode);
+}
+
+class DeviceLanguageStore implements LanguageStore {
+  static const preferenceKey = 'app.language.v1';
+
+  @override
+  Future<String?> load() async =>
+      (await SharedPreferences.getInstance()).getString(preferenceKey);
+
+  @override
+  Future<void> save(String languageCode) async {
+    if (languageCode != 'zh' && languageCode != 'en') {
+      throw ArgumentError.value(languageCode, 'languageCode');
+    }
+    final prefs = await SharedPreferences.getInstance();
+    if (!await prefs.setString(preferenceKey, languageCode)) {
+      throw StateError('Language preference write failed.');
+    }
+  }
+}
+
+class MemoryLanguageStore implements LanguageStore {
+  MemoryLanguageStore([this.languageCode]);
+  String? languageCode;
+
+  @override
+  Future<String?> load() async => languageCode;
+
+  @override
+  Future<void> save(String languageCode) async {
+    this.languageCode = languageCode;
+  }
+}
+
 /// In-memory adapter for widget tests and embedders, never used by production.
 class MemoryProfileStore implements ProfileStore {
   MemoryProfileStore([this.profiles = const []]);

@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
 
+import '../localization.dart';
 import '../models.dart';
 import '../theme.dart';
 import '../workspace_controller.dart';
@@ -99,9 +100,9 @@ class _SettingsScreenState extends State<SettingsScreen>
             content: Text(
               connect
                   ? (c.connected
-                        ? 'Connected to bridge'
-                        : 'Profile saved · see connection status')
-                  : 'Profile saved securely',
+                        ? tr(context, 'Connected to bridge')
+                        : tr(context, 'Profile saved · see connection status'))
+                  : tr(context, 'Profile saved securely'),
             ),
           ),
         );
@@ -110,9 +111,12 @@ class _SettingsScreenState extends State<SettingsScreen>
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
+          SnackBar(
             content: Text(
-              'Profile was not saved. Check secure storage availability.',
+              tr(
+                context,
+                'Profile was not saved. Check secure storage availability.',
+              ),
             ),
           ),
         );
@@ -136,11 +140,11 @@ class _SettingsScreenState extends State<SettingsScreen>
     listenable: c,
     builder: (context, _) => Scaffold(
       appBar: AppBar(
-        title: const Text('Settings'),
+        title: Text(tr(context, 'Settings')),
         actions: [
           TextButton(
             onPressed: saving ? null : () => _save(),
-            child: const Text('Save'),
+            child: Text(tr(context, 'Save')),
           ),
           const SizedBox(width: 8),
         ],
@@ -153,18 +157,38 @@ class _SettingsScreenState extends State<SettingsScreen>
             child: ListView(
               padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
               children: [
-                const Text(
-                  'Make it your workspace.',
-                  style: TextStyle(
+                Text(
+                  tr(context, 'Make it your workspace.'),
+                  style: const TextStyle(
                     fontSize: 26,
                     fontWeight: FontWeight.w600,
                     letterSpacing: -.7,
                   ),
                 ),
                 const SizedBox(height: 8),
-                const Text(
-                  'Your bridge. Your model. Your device.',
-                  style: TextStyle(color: GoColors.muted, height: 1.5),
+                Text(
+                  tr(context, 'Your bridge. Your model. Your device.'),
+                  style: const TextStyle(color: GoColors.muted, height: 1.5),
+                ),
+                const SizedBox(height: 24),
+                InputDecorator(
+                  decoration: InputDecoration(
+                    labelText: tr(context, 'Language'),
+                  ),
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<String>(
+                      key: const ValueKey('language-selector'),
+                      value: c.languageCode,
+                      isExpanded: true,
+                      items: const [
+                        DropdownMenuItem(value: 'zh', child: Text('简体中文')),
+                        DropdownMenuItem(value: 'en', child: Text('English')),
+                      ],
+                      onChanged: (code) {
+                        if (code != null) unawaited(c.setLanguage(code));
+                      },
+                    ),
+                  ),
                 ),
                 const SizedBox(height: 24),
                 Row(
@@ -176,8 +200,8 @@ class _SettingsScreenState extends State<SettingsScreen>
                         initialValue: c.profiles.any((p) => p.id == profileId)
                             ? profileId
                             : null,
-                        decoration: const InputDecoration(
-                          labelText: 'Saved profile',
+                        decoration: InputDecoration(
+                          labelText: tr(context, 'Saved profile'),
                         ),
                         items: c.profiles
                             .map(
@@ -201,14 +225,14 @@ class _SettingsScreenState extends State<SettingsScreen>
                     ),
                     const SizedBox(width: 8),
                     IconButton.filledTonal(
-                      tooltip: 'New profile',
+                      tooltip: tr(context, 'New profile'),
                       onPressed: saving
                           ? null
                           : () => setState(() {
                               _load(
                                 ConnectionProfile(
                                   id: const Uuid().v4(),
-                                  name: 'New workspace',
+                                  name: tr(context, 'New workspace'),
                                   bridgeToken: _token(),
                                   phoneToken: _token(),
                                 ),
@@ -219,54 +243,67 @@ class _SettingsScreenState extends State<SettingsScreen>
                   ],
                 ),
                 const SizedBox(height: 14),
-                _field('name', 'Profile name', required: true),
+                _field('name', tr(context, 'Profile name'), required: true),
                 _section(
-                  'CONNECTION',
-                  'The bridge must already be running, or start it below.',
+                  tr(context, 'CONNECTION'),
+                  tr(
+                    context,
+                    'The bridge must already be running, or start it below.',
+                  ),
                 ),
                 _field(
                   'bridgeUrl',
-                  'Bridge URL',
+                  tr(context, 'Bridge URL'),
                   hint: 'http://127.0.0.1:8765',
                   url: true,
                 ),
                 _field(
                   'bridgeToken',
-                  'Bridge token',
+                  tr(context, 'Bridge token'),
                   secret: true,
                   required: true,
                   generate: true,
                 ),
-                const Text(
-                  'Tokens are sent in Authorization headers, never URL query strings.',
-                  style: TextStyle(
+                Text(
+                  tr(
+                    context,
+                    'Tokens are sent in Authorization headers, never URL query strings.',
+                  ),
+                  style: const TextStyle(
                     fontSize: 12,
                     color: GoColors.muted,
                     height: 1.5,
                   ),
                 ),
                 _section(
-                  'MODEL & RELAY',
-                  'A saved credential is applied to the bridge on Connect.',
+                  tr(context, 'MODEL & RELAY'),
+                  tr(
+                    context,
+                    'A saved credential is applied to the bridge on Connect.',
+                  ),
                 ),
-                _field('baseUrl', 'Anthropic-compatible base URL', url: true),
+                _field(
+                  'baseUrl',
+                  tr(context, 'Anthropic-compatible base URL'),
+                  url: true,
+                ),
                 Padding(
                   padding: const EdgeInsets.only(bottom: 14),
                   child: DropdownButtonFormField<String>(
                     isExpanded: true,
                     key: ValueKey('auth:$profileId:$authType'),
                     initialValue: authType,
-                    decoration: const InputDecoration(
-                      labelText: 'Relay authentication',
+                    decoration: InputDecoration(
+                      labelText: tr(context, 'Relay authentication'),
                     ),
-                    items: const [
+                    items: [
                       DropdownMenuItem(
                         value: 'api-key',
-                        child: Text('API key · x-api-key'),
+                        child: Text(tr(context, 'API key · x-api-key')),
                       ),
                       DropdownMenuItem(
                         value: 'bearer',
-                        child: Text('Auth token · Bearer'),
+                        child: Text(tr(context, 'Auth token · Bearer')),
                       ),
                     ],
                     onChanged: (value) => setState(() => authType = value!),
@@ -274,28 +311,38 @@ class _SettingsScreenState extends State<SettingsScreen>
                 ),
                 _field(
                   'credential',
-                  authType == 'bearer' ? 'Relay auth token' : 'Relay API key',
+                  authType == 'bearer'
+                      ? tr(context, 'Relay auth token')
+                      : tr(context, 'Relay API key'),
                   secret: true,
                 ),
-                _field('model', 'Model identifier', required: true),
-                _field('cwd', 'Default workspace path', required: true),
+                _field(
+                  'model',
+                  tr(context, 'Model identifier'),
+                  required: true,
+                ),
+                _field(
+                  'cwd',
+                  tr(context, 'Default workspace path'),
+                  required: true,
+                ),
                 Padding(
                   padding: const EdgeInsets.only(bottom: 14),
                   child: DropdownButtonFormField<String>(
                     isExpanded: true,
                     key: ValueKey('permission:$profileId:$permissionMode'),
                     initialValue: permissionMode,
-                    decoration: const InputDecoration(
-                      labelText: 'Tool permissions',
+                    decoration: InputDecoration(
+                      labelText: tr(context, 'Tool permissions'),
                     ),
-                    items: const [
+                    items: [
                       DropdownMenuItem(
                         value: 'default',
-                        child: Text('Ask for permission'),
+                        child: Text(tr(context, 'Ask for permission')),
                       ),
                       DropdownMenuItem(
                         value: 'acceptEdits',
-                        child: Text('Accept file edits'),
+                        child: Text(tr(context, 'Accept file edits')),
                       ),
                     ],
                     onChanged: (value) =>
@@ -304,7 +351,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                 ),
                 _field(
                   'claudeExecutable',
-                  'Claude executable (optional)',
+                  tr(context, 'Claude executable (optional)'),
                   hint: '/usr/local/bin/claude',
                 ),
                 const SizedBox(height: 4),
@@ -313,42 +360,49 @@ class _SettingsScreenState extends State<SettingsScreen>
                       ? null
                       : () => _save(connect: true),
                   icon: const Icon(Icons.link),
-                  label: Text(saving ? 'Saving…' : 'Save & connect'),
+                  label: Text(
+                    saving
+                        ? tr(context, 'Saving…')
+                        : tr(context, 'Save & connect'),
+                  ),
                 ),
                 _section(
-                  'PHONE CAPABILITIES',
-                  'Access is granted through Android system dialogs. Root is independent of Desktop / CLI mode.',
+                  tr(context, 'PHONE CAPABILITIES'),
+                  tr(
+                    context,
+                    'Access is granted through Android system dialogs. Root is independent of Desktop / CLI mode.',
+                  ),
                 ),
                 _capability(
-                  'Accessibility',
-                  'UI tree, gestures and global keys',
+                  tr(context, 'Accessibility'),
+                  tr(context, 'UI tree, gestures and global keys'),
                   'accessibility',
                   Icons.touch_app_outlined,
-                  'Open settings',
+                  tr(context, 'Open settings'),
                   () => c.nativeAction('openAccessibilitySettings'),
                 ),
                 _capability(
-                  'Screen capture',
-                  'Accessibility screenshot or MediaProjection',
+                  tr(context, 'Screen capture'),
+                  tr(context, 'Accessibility screenshot or MediaProjection'),
                   'screenshot',
                   Icons.screenshot_outlined,
-                  'Request',
+                  tr(context, 'Request'),
                   () => c.nativeAction('requestScreenCapture'),
                 ),
                 _capability(
                   'Shizuku',
-                  'Optional shell-identity UserService',
+                  tr(context, 'Optional shell-identity UserService'),
                   'shizuku',
                   Icons.developer_mode_outlined,
-                  'Request',
+                  tr(context, 'Request'),
                   () => c.nativeAction('requestShizuku'),
                 ),
                 _capability(
-                  'Root service',
-                  'Optional Android host root · not PRoot root',
+                  tr(context, 'Root service'),
+                  tr(context, 'Optional Android host root · not PRoot root'),
                   'root',
                   Icons.admin_panel_settings_outlined,
-                  'Request',
+                  tr(context, 'Request'),
                   () => c.nativeAction('requestRoot'),
                 ),
                 Align(
@@ -356,36 +410,39 @@ class _SettingsScreenState extends State<SettingsScreen>
                   child: TextButton.icon(
                     onPressed: c.refreshNative,
                     icon: const Icon(Icons.refresh, size: 16),
-                    label: const Text('Refresh capabilities'),
+                    label: Text(tr(context, 'Refresh capabilities')),
                   ),
                 ),
                 _section(
-                  'LOCAL RUNTIME',
-                  'Use an existing Ubuntu / PRoot installation. No runtime or Claude binary is silently downloaded.',
+                  tr(context, 'LOCAL RUNTIME'),
+                  tr(
+                    context,
+                    'Use an existing Ubuntu / PRoot installation. No runtime or Claude binary is silently downloaded.',
+                  ),
                 ),
                 _field(
                   'phoneToken',
-                  'Phone RPC token',
+                  tr(context, 'Phone RPC token'),
                   secret: true,
                   required: true,
                   generate: true,
                 ),
                 _field(
                   'rootfsPath',
-                  'Ubuntu rootfs path (optional)',
+                  tr(context, 'Ubuntu rootfs path (optional)'),
                   hint: '/data/user/0/…/ubuntu',
                 ),
                 _field(
                   'bridgePath',
-                  'Compiled bridge entry path',
+                  tr(context, 'Compiled bridge entry path'),
                   hint: '/workspace/packages/bridge/dist/main.js',
                 ),
                 _field(
                   'nodePath',
-                  'Node executable (optional)',
+                  tr(context, 'Node executable (optional)'),
                   hint: '/usr/bin/node',
                 ),
-                _field('prootPath', 'PRoot executable (optional)'),
+                _field('prootPath', tr(context, 'PRoot executable (optional)')),
                 Container(
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
@@ -407,8 +464,8 @@ class _SettingsScreenState extends State<SettingsScreen>
                           const SizedBox(width: 8),
                           Text(
                             c.runtime['running'] == true
-                                ? 'Runtime running'
-                                : 'Runtime stopped',
+                                ? tr(context, 'Runtime running')
+                                : tr(context, 'Runtime stopped'),
                             style: const TextStyle(fontWeight: FontWeight.w600),
                           ),
                         ],
@@ -416,7 +473,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                       if (c.runtime['message'] is String) ...[
                         const SizedBox(height: 8),
                         Text(
-                          c.runtime['message'] as String,
+                          tr(context, c.runtime['message'] as String),
                           style: const TextStyle(
                             fontSize: 12,
                             color: GoColors.muted,
@@ -439,13 +496,13 @@ class _SettingsScreenState extends State<SettingsScreen>
                               if (await _save()) await c.startLocalRuntime();
                             },
                       icon: const Icon(Icons.play_arrow),
-                      label: const Text('Start phone RPC + runtime'),
+                      label: Text(tr(context, 'Start phone RPC + runtime')),
                     ),
                     OutlinedButton(
                       onPressed: c.busy
                           ? null
                           : () => c.nativeAction('stopRuntime'),
-                      child: const Text('Stop runtime'),
+                      child: Text(tr(context, 'Stop runtime')),
                     ),
                     OutlinedButton(
                       onPressed: c.busy || saving
@@ -458,13 +515,13 @@ class _SettingsScreenState extends State<SettingsScreen>
                                 });
                               }
                             },
-                      child: const Text('Start phone RPC only'),
+                      child: Text(tr(context, 'Start phone RPC only')),
                     ),
                     TextButton(
                       onPressed: c.busy
                           ? null
                           : () => c.nativeAction('stopPhoneRpc'),
-                      child: const Text('Stop phone RPC'),
+                      child: Text(tr(context, 'Stop phone RPC')),
                     ),
                   ],
                 ),
@@ -472,7 +529,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                   Padding(
                     padding: const EdgeInsets.only(top: 16),
                     child: Text(
-                      c.error!,
+                      tr(context, c.error!),
                       style: TextStyle(
                         color: Theme.of(context).colorScheme.error,
                         height: 1.5,
@@ -487,9 +544,12 @@ class _SettingsScreenState extends State<SettingsScreen>
                   style: TextStyle(fontWeight: FontWeight.w600),
                 ),
                 const SizedBox(height: 4),
-                const Text(
-                  'Independent client · protocol v1 · 0.1.0\nNative capabilities and model compatibility require device verification.',
-                  style: TextStyle(
+                Text(
+                  tr(
+                    context,
+                    'Independent client · protocol v1 · 0.1.0\nNative capabilities and model compatibility require device verification.',
+                  ),
+                  style: const TextStyle(
                     fontSize: 12,
                     color: GoColors.muted,
                     height: 1.6,
@@ -540,6 +600,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   }) => Padding(
     padding: const EdgeInsets.only(bottom: 14),
     child: TextFormField(
+      key: ValueKey('setting-field-$key'),
       controller: fields[key],
       obscureText: secret && !visibleSecrets.contains(key),
       autocorrect: !secret && !url,
@@ -555,14 +616,14 @@ class _SettingsScreenState extends State<SettingsScreen>
                 children: [
                   if (generate)
                     IconButton(
-                      tooltip: 'Generate token',
+                      tooltip: tr(context, 'Generate token'),
                       onPressed: () => fields[key]!.text = _token(),
                       icon: const Icon(Icons.refresh, size: 18),
                     ),
                   IconButton(
                     tooltip: visibleSecrets.contains(key)
-                        ? 'Hide secret'
-                        : 'Show secret',
+                        ? tr(context, 'Hide secret')
+                        : tr(context, 'Show secret'),
                     onPressed: () => setState(() {
                       if (visibleSecrets.contains(key)) {
                         visibleSecrets.remove(key);
@@ -583,7 +644,8 @@ class _SettingsScreenState extends State<SettingsScreen>
       ),
       validator: (text) {
         final value = text?.trim() ?? '';
-        if (required && value.isEmpty) return 'Enter $label';
+        if (required && value.isEmpty)
+          return tr(context, 'Enter {label}', {'label': label});
         if (url) {
           final uri = Uri.tryParse(value);
           if (uri == null ||
@@ -592,7 +654,10 @@ class _SettingsScreenState extends State<SettingsScreen>
               uri.userInfo.isNotEmpty ||
               uri.hasQuery ||
               uri.hasFragment) {
-            return 'Enter an http(s) URL without credentials, query or fragment';
+            return tr(
+              context,
+              'Enter an http(s) URL without credentials, query or fragment',
+            );
           }
         }
         return null;
@@ -631,8 +696,12 @@ class _SettingsScreenState extends State<SettingsScreen>
                   const SizedBox(height: 3),
                   Text(
                     enabled
-                        ? 'Available · $subtitle'
-                        : 'Not active · $subtitle',
+                        ? tr(context, 'Available · {subtitle}', {
+                            'subtitle': subtitle,
+                          })
+                        : tr(context, 'Not active · {subtitle}', {
+                            'subtitle': subtitle,
+                          }),
                     style: const TextStyle(
                       fontSize: 11,
                       color: GoColors.muted,

@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 
 import '../bridge_client.dart';
+import '../localization.dart';
 import '../models.dart';
 import '../theme.dart';
 
@@ -30,11 +31,16 @@ class _FileExplorerState extends State<FileExplorer> {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
-      title: const Text('Workspace'),
+      title: Text(tr(context, 'Workspace')),
       actions: [
-        const Padding(
-          padding: EdgeInsets.only(right: 18),
-          child: Chip(label: Text('READ ONLY', style: TextStyle(fontSize: 10))),
+        Padding(
+          padding: const EdgeInsets.only(right: 18),
+          child: Chip(
+            label: Text(
+              tr(context, 'READ ONLY'),
+              style: const TextStyle(fontSize: 10),
+            ),
+          ),
         ),
       ],
     ),
@@ -46,7 +52,7 @@ class _FileExplorerState extends State<FileExplorer> {
           child: Row(
             children: [
               IconButton(
-                tooltip: 'Parent folder',
+                tooltip: tr(context, 'Parent folder'),
                 onPressed: path.isEmpty
                     ? null
                     : () {
@@ -78,7 +84,7 @@ class _FileExplorerState extends State<FileExplorer> {
                   child: Padding(
                     padding: const EdgeInsets.all(24),
                     child: Text(
-                      snapshot.error.toString(),
+                      tr(context, snapshot.error.toString()),
                       textAlign: TextAlign.center,
                     ),
                   ),
@@ -116,10 +122,10 @@ class _FileExplorerState extends State<FileExplorer> {
                       );
                     });
               if (entries.isEmpty) {
-                return const Center(
+                return Center(
                   child: Text(
-                    'This directory is empty',
-                    style: TextStyle(color: GoColors.muted),
+                    tr(context, 'This directory is empty'),
+                    style: const TextStyle(color: GoColors.muted),
                   ),
                 );
               }

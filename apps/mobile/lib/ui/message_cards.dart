@@ -3,8 +3,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 
+import '../localization.dart';
 import '../models.dart';
 import '../theme.dart';
+
+// Only local fallback labels are translated; actual tool identifiers stay verbatim.
+String _toolLabel(BuildContext context, String name) =>
+    name == 'Tool' || name == 'Tool result' ? tr(context, name) : name;
 
 typedef ApprovalCallback =
     Future<void> Function(bool allow, JsonMap? updatedInput);
@@ -42,7 +47,7 @@ class MessageCard extends StatelessWidget {
           const SizedBox(width: 8),
           Expanded(
             child: SelectableText(
-              entry.text,
+              tr(context, entry.text),
               style: const TextStyle(
                 fontSize: 12,
                 color: GoColors.muted,
@@ -81,7 +86,7 @@ class MessageCard extends StatelessWidget {
               ),
               const SizedBox(width: 9),
               Text(
-                user ? 'YOU' : 'CLAUDE',
+                user ? tr(context, 'YOU') : 'CLAUDE',
                 style: const TextStyle(
                   fontSize: 11,
                   letterSpacing: 1.5,
@@ -134,7 +139,7 @@ class MessageCard extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.only(top: 6),
               child: Text(
-                entry.state,
+                tr(context, entry.state),
                 style: const TextStyle(fontSize: 11, color: GoColors.muted),
               ),
             ),
@@ -165,13 +170,13 @@ class ToolCard extends StatelessWidget {
         size: 20,
       ),
       title: Text(
-        entry.name,
+        _toolLabel(context, entry.name),
         style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
       ),
       subtitle: Text(
         entry.input['file_path']?.toString() ??
             entry.input['command']?.toString() ??
-            entry.state,
+            tr(context, entry.state),
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: const TextStyle(
@@ -189,9 +194,9 @@ class ToolCard extends StatelessWidget {
               ToolInput(input: entry.input),
               if (entry.result.isNotEmpty) ...[
                 const SizedBox(height: 12),
-                const Text(
-                  'RESULT',
-                  style: TextStyle(
+                Text(
+                  tr(context, 'RESULT'),
+                  style: const TextStyle(
                     fontSize: 10,
                     letterSpacing: 1.2,
                     color: GoColors.muted,
@@ -246,7 +251,7 @@ class ToolInput extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            input['file_path']?.toString() ?? 'Proposed edit',
+            input['file_path']?.toString() ?? tr(context, 'Proposed edit'),
             style: const TextStyle(fontSize: 12, color: GoColors.amber),
           ),
           const SizedBox(height: 10),
@@ -364,7 +369,11 @@ class _PermissionCardState extends State<PermissionCard> {
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    pending ? 'Your permission' : 'Permission ${entry.state}',
+                    pending
+                        ? tr(context, 'Your permission')
+                        : tr(context, 'Permission {state}', {
+                            'state': tr(context, entry.state),
+                          }),
                     style: const TextStyle(fontWeight: FontWeight.w600),
                   ),
                 ),
@@ -378,7 +387,7 @@ class _PermissionCardState extends State<PermissionCard> {
             ),
             const SizedBox(height: 8),
             Text(
-              entry.name,
+              _toolLabel(context, entry.name),
               style: const TextStyle(color: GoColors.muted, fontSize: 12),
             ),
             const SizedBox(height: 14),
@@ -394,7 +403,7 @@ class _PermissionCardState extends State<PermissionCard> {
                       onPressed: widget.enabled && !submitting
                           ? () => _submit(false)
                           : null,
-                      child: const Text('Deny'),
+                      child: Text(tr(context, 'Deny')),
                     ),
                   ),
                   const SizedBox(width: 12),
@@ -412,7 +421,9 @@ class _PermissionCardState extends State<PermissionCard> {
                           : null,
                       icon: const Icon(Icons.check, size: 18),
                       label: Text(
-                        questions.isEmpty ? 'Allow once' : 'Send answer',
+                        questions.isEmpty
+                            ? tr(context, 'Allow once')
+                            : tr(context, 'Send answer'),
                       ),
                     ),
                   ),
@@ -430,7 +441,10 @@ class _PermissionCardState extends State<PermissionCard> {
     final options = data['options'] as List? ?? [];
     final multi = data['multiSelect'] == true;
     return [
-      Text(text, style: const TextStyle(height: 1.5)),
+      Text(
+        data['question'] is String ? text : tr(context, 'Question'),
+        style: const TextStyle(height: 1.5),
+      ),
       const SizedBox(height: 10),
       if (options.isNotEmpty)
         Wrap(
@@ -470,7 +484,9 @@ class _PermissionCardState extends State<PermissionCard> {
       const SizedBox(height: 10),
       TextFormField(
         enabled: enabled,
-        decoration: const InputDecoration(labelText: 'Or write your answer'),
+        decoration: InputDecoration(
+          labelText: tr(context, 'Or write your answer'),
+        ),
         onChanged: (value) => setState(() => answers[text] = value),
       ),
       const SizedBox(height: 14),
