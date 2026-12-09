@@ -176,7 +176,8 @@ def build_payload(args, cache, work):
     verify_tree(root, args.abi)
     out = args.output_dir / "assets/bootstrap"
     out.mkdir(parents=True, exist_ok=True)
-    archive = pack(root, out / "runtime.tar.gz")
+    (out / "runtime.tar.gz").unlink(missing_ok=True)
+    archive = pack(root, out / "runtime.payload")
     manifest = {"schemaVersion": 1, "runtimeVersion": LOCK["runtimeVersion"], "abi": args.abi, "archive": archive,
         "entrypoints": {"node": "/opt/node/bin/node", "bridge": "/opt/claude-code-go/packages/bridge/dist/main.js", "claude": "/opt/claude/bin/claude"},
         "proot": {"executable": "libccg_proot.so", "loader": "libccg_loader.so"}}

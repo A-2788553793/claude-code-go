@@ -9,7 +9,7 @@
 ## 布局与可信来源
 
 - APK assets/bootstrap/manifest.json：schemaVersion、runtimeVersion、ABI、归档 SHA256/字节数/解压常规文件总字节数和固定 guest 入口。
-- APK assets/bootstrap/runtime.tar.gz：Ubuntu base 24.04、Node 24.22.1、官方 Claude 2.1.337、Bridge/Phone MCP 生产 bundle、Linux glibc node-pty 及其运行依赖。来源和哈希由 [运行时构建规范](../runtime/README.md) 与锁文件固定。
+- APK assets/bootstrap/runtime.payload（内容为 gzip 压缩 tar）：Ubuntu base 24.04、Node 24.22.1、官方 Claude 2.1.337、Bridge/Phone MCP 生产 bundle、Linux glibc node-pty 及其运行依赖。来源和哈希由 [运行时构建规范](../runtime/README.md) 与锁文件固定。
 - APK nativeLibraryDir/libccg_proot.so / libccg_loader.so：由锁定源码使用 Android NDK 为目标 ABI 编译，以此启动 Linux guest；不是把另一个 App 的二进制路径硬编码进新 App。
 - 安装目录：本 App filesDir/managed-runtime/versions/<version-id>/rootfs；独立 staging 完整验证后原子发布。
 - 持久 HOME：本 App filesDir/runtime 映射到 guest /claude-code-go；其 workspace 映射到 /workspace，升级运行时不以清空用户代码为代价。

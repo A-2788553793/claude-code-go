@@ -22,7 +22,7 @@ Release signing is intentionally not replaced with a debug key. Configure a rele
 
 ## Offline first-run runtime
 
-The APK carries `assets/bootstrap/manifest.json`, `assets/bootstrap/runtime.tar.gz`, and ABI-specific `libccg_proot.so` / `libccg_loader.so` in jniLibs. Build preparation produces these assets outside the Android host source; no private-repository URL, shell, DSH process or on-device download is needed. Native executables are extracted by Android into nativeLibraryDir (extractNativeLibs and legacy JNI packaging), not executed from filesDir.
+The APK carries `assets/bootstrap/manifest.json`, a gzip-compressed tar stream at `assets/bootstrap/runtime.payload` (neutral suffix keeps AAPT from renaming it), and ABI-specific `libccg_proot.so` / `libccg_loader.so` in jniLibs. Build preparation produces these assets outside the Android host source; no private-repository URL, shell, DSH process or on-device download is needed. Native executables are extracted by Android into nativeLibraryDir (extractNativeLibs and legacy JNI packaging), not executed from filesDir.
 
 MethodChannel: `dev.claudecodego/native`; EventChannel: `dev.claudecodego/events`.
 

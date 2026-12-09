@@ -29,7 +29,6 @@ android {
     }
     testOptions { unitTests.isReturnDefaultValues = true }
     packaging { jniLibs { useLegacyPackaging = true } }
-    androidResources { noCompress += "gz" }
 }
 kotlin {
     compilerOptions { jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17 }

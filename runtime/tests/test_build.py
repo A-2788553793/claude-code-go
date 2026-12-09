@@ -84,9 +84,9 @@ class BuildTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             d=pathlib.Path(directory); root=d/'root'; (root/'usr').mkdir(parents=True)
             (root/'usr/a').write_bytes(b'abc'); (root/'usr/b').write_bytes(b'hello'); (root/'link').symlink_to('usr/a')
-            one=pack(root,d/'one.tar.gz'); os.utime(root/'usr/a',(500,500)); two=pack(root,d/'two.tar.gz')
-            self.assertEqual(one,two); self.assertEqual(one['unpackedBytes'],8)
-            with tarfile.open(d/'one.tar.gz') as t:
+            archive=d/'runtime.payload'; one=pack(root,archive); os.utime(root/'usr/a',(500,500)); two=pack(root,archive)
+            self.assertEqual(one,two); self.assertEqual(one['asset'],'bootstrap/runtime.payload'); self.assertEqual(one['unpackedBytes'],8)
+            with tarfile.open(archive) as t:
                 self.assertFalse(any(n.name.startswith(('rootfs/','/')) for n in t))
                 self.assertEqual(sum(n.size for n in t if n.isfile()),8)
 

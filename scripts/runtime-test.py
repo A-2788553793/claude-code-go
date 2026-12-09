@@ -10,7 +10,9 @@ def verify_manifest(path):
     assert manifest['schemaVersion'] == 1
     assert manifest['runtimeVersion'] == LOCK['runtimeVersion']
     assert manifest['abi'] in LOCK['abis']
-    archive = path.parent / 'runtime.tar.gz'
+    asset = manifest['archive']['asset']
+    assert asset == 'bootstrap/runtime.payload'
+    archive = path.parent.parent / asset
     assert digest(archive) == manifest['archive']['sha256']
     assert archive.stat().st_size == manifest['archive']['bytes']
     required = {v.lstrip('/') for v in manifest['entrypoints'].values()}

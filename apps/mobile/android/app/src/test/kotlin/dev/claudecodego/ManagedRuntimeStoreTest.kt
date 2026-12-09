@@ -8,7 +8,7 @@ import java.io.File
 
 class ManagedRuntimeStoreTest {
     @get:Rule val temp = TemporaryFolder()
-    private fun manifest(hash: String = "a".repeat(64)) = BootstrapManifest("0.2.0", "x86_64", "bootstrap/runtime.tar.gz", hash, 200, 1024, "/opt/node", "/opt/bridge", "/opt/claude", "libccg_proot.so", "libccg_loader.so")
+    private fun manifest(hash: String = "a".repeat(64)) = BootstrapManifest("0.2.0", "x86_64", "bootstrap/runtime.payload", hash, 200, 1024, "/opt/node", "/opt/bridge", "/opt/claude", "libccg_proot.so", "libccg_loader.so")
     private fun stage(store: ManagedRuntimeStore): File = store.newStage().also { dir ->
         File(dir, "rootfs/opt").mkdirs()
         for (name in listOf("node", "bridge", "claude")) File(dir, "rootfs/opt/$name").apply { writeText("fixture"); setExecutable(true) }

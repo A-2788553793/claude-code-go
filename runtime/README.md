@@ -19,7 +19,7 @@ Android NDK **28.2.13676358**. Install and build:
 
 Output defaults to apps/mobile/android/app/src/main:
 
-- assets/bootstrap/manifest.json and runtime.tar.gz (one ABI per APK)
+- assets/bootstrap/manifest.json and runtime.payload (gzip-compressed tar bytes; the neutral suffix prevents AAPT from stripping .gz, one ABI per APK)
 - jniLibs/ABI/libccg_proot.so and libccg_loader.so
 
 Use --output-dir runtime/out/ABI while experimenting. --phase native builds only

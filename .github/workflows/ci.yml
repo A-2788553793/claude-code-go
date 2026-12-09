@@ -96,6 +96,8 @@ jobs:
       - name: Build standalone debug APK
         run: flutter build apk --debug --no-pub --target-platform "${{ matrix.flutter-target }}"
         working-directory: apps/mobile
+      - name: Verify APK runtime asset path, gzip bytes and SHA-256
+        run: python3 scripts/verify-apk-runtime.py --apk apps/mobile/build/app/outputs/flutter-apk/app-debug.apk --abi "${{ matrix.abi }}"
       - run: ./gradlew :app:testDebugUnitTest --no-daemon -Ptarget-platform=${{ matrix.flutter-target }}
         working-directory: apps/mobile/android
       # KVM setup follows the Android Emulator Runner documentation.

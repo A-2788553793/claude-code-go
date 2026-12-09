@@ -30,7 +30,7 @@ data class BootstrapManifest(
                 }
                 val bytes = integer("bytes"); val unpacked = integer("unpackedBytes")
                 require(bytes in 1..(8L shl 30) && unpacked in 1..(32L shl 30))
-                require(a.getString("asset") == "bootstrap/runtime.tar.gz")
+                require(a.getString("asset") == "bootstrap/runtime.payload")
                 require(p.getString("executable") == "libccg_proot.so" && p.getString("loader") == "libccg_loader.so")
                 val node = guestPath(e.getString("node")); val bridge = guestPath(e.getString("bridge")); val claude = guestPath(e.getString("claude"))
                 return BootstrapManifest(version, abi, a.getString("asset"), hash, bytes, unpacked, node, bridge, claude, p.getString("executable"), p.getString("loader"))

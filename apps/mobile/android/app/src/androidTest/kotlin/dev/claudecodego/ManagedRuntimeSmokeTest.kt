@@ -53,6 +53,10 @@ class ManagedRuntimeSmokeTest {
             val manifest = context.assets.open("bootstrap/manifest.json").bufferedReader().use { BootstrapManifest.parse(it.readText()) }
             args.getString("expectedAbi")?.let { assertEquals(it, manifest.abi) }
             assertTrue(manifest.abi in Build.SUPPORTED_64_BIT_ABIS)
+            context.assets.open(manifest.asset).use { payload ->
+                assertEquals("APK runtime asset must contain gzip bytes", 0x1f, payload.read())
+                assertEquals("APK runtime asset must contain gzip bytes", 0x8b, payload.read())
+            }
             scenario.onActivity { activity ->
                 installer.begin()
                 activity.startForegroundService(Intent(activity, RuntimeInstallService::class.java).putExtra("generation", installer.generation()))

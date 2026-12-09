@@ -195,4 +195,4 @@ def pack(root, output):
                 else:
                     raise ValueError("Unsupported rootfs member: " + rel)
     partial.replace(output)
-    return {"asset": "bootstrap/runtime.tar.gz", "sha256": digest(output), "bytes": output.stat().st_size, "unpackedBytes": count}
+    return {"asset": "bootstrap/" + output.name, "sha256": digest(output), "bytes": output.stat().st_size, "unpackedBytes": count}
