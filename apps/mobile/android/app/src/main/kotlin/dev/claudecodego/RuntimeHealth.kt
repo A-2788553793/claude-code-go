@@ -1,16 +1,20 @@
 package dev.claudecodego
 
 import org.json.JSONObject
+import java.net.ConnectException
 import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.net.ServerSocket
+import java.net.Socket
 import java.net.URL
 
 object RuntimeHealth {
     fun requireFreePort(port: Int) {
-        try { ServerSocket().use { it.reuseAddress = false; it.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port)) } }
-        catch (_: Exception) { throw NativeFailure("port_in_use", "Bridge loopback port is already in use; inspect the existing instance before starting") }
+        val listening = try {
+            Socket().use { it.connect(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 250); true }
+        } catch (_: ConnectException) { false }
+        catch (_: Exception) { throw NativeFailure("port_in_use", "Bridge loopback port is already in use or cannot be probed; inspect the existing instance before starting") }
+        if (listening) throw NativeFailure("port_in_use", "Bridge loopback port is already in use; inspect the existing instance before starting")
     }
     fun check(port: Int, token: String): Boolean {
         val connection = URL("http://127.0.0.1:$port/v1/health").openConnection() as HttpURLConnection

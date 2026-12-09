@@ -69,11 +69,16 @@ jobs:
         env:
           CCG_DEBUG_KEYSTORE: ${{ secrets.CCG_DEBUG_KEYSTORE }}
         run: |
-          set -eu
+          set -euo pipefail
           test -n "$CCG_DEBUG_KEYSTORE"
-          install -d -m 700 "$HOME/.android"
+          key_store="$RUNNER_TEMP/ccg-debug-v1.jks"
           umask 077
-          printf '%s' "$CCG_DEBUG_KEYSTORE" | base64 --decode > "$HOME/.android/debug.keystore"
+          printf '%s' "$CCG_DEBUG_KEYSTORE" | base64 --decode > "$key_store"
+          actual="$(keytool -exportcert -keystore "$key_store" -storepass android -alias androiddebugkey | sha256sum | cut -d' ' -f1)"
+          expected=d1d8a85ac7abc883156b521b03bb4c58fd60febab3ba6128c403269342f0e5a9
+          test "$actual" = "$expected"
+          echo "CCG_DEBUG_KEYSTORE_PATH=$key_store" >> "$GITHUB_ENV"
+          printf 'Restored stable debug signing certificate: %s\n' "$actual"
       - name: Install runtime build prerequisites
         run: |
           sudo apt-get update
@@ -98,6 +103,17 @@ jobs:
         working-directory: apps/mobile
       - name: Verify APK runtime asset path, gzip bytes and SHA-256
         run: python3 scripts/verify-apk-runtime.py --apk apps/mobile/build/app/outputs/flutter-apk/app-debug.apk --abi "${{ matrix.abi }}"
+      - name: Verify stable APK signing identity
+        if: github.event_name != 'pull_request'
+        env:
+          EXPECTED_CERT_SHA256: d1d8a85ac7abc883156b521b03bb4c58fd60febab3ba6128c403269342f0e5a9
+        run: |
+          set -euo pipefail
+          apksigner="$(printf '%s\n' "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n1)"
+          test -x "$apksigner"
+          actual="$("$apksigner" verify --print-certs apps/mobile/build/app/outputs/flutter-apk/app-debug.apk | sed -n 's/.*certificate SHA-256 digest: //p' | head -n1 | tr '[:upper:]' '[:lower:]' | tr -d ':')"
+          test "$actual" = "$EXPECTED_CERT_SHA256"
+          printf 'Verified APK certificate SHA-256: %s\n' "$actual"
       - run: ./gradlew :app:testDebugUnitTest --no-daemon -Ptarget-platform=${{ matrix.flutter-target }}
         working-directory: apps/mobile/android
       # KVM setup follows the Android Emulator Runner documentation.

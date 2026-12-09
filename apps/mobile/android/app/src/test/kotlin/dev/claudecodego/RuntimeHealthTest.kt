@@ -4,6 +4,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.net.ServerSocket
 import java.net.InetAddress
+import java.net.Socket
 
 class RuntimeHealthTest {
     @Test fun diagnosticsAreBoundedAndSecretsNeverLeaveMemory() {
@@ -17,6 +18,21 @@ class RuntimeHealthTest {
             assertEquals("port_in_use", assertThrows(NativeFailure::class.java) { RuntimeHealth.requireFreePort(listener.localPort) }.code)
             assertFalse(listener.isClosed)
         }
+    }
+    @Test fun closedListenerIsAvailableAfterRecentConnectionTeardown() {
+        val listener = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        val port = listener.localPort
+        val server = Thread {
+            listener.accept().use { it.getOutputStream().write(byteArrayOf(1)) }
+            listener.close()
+        }.apply { start() }
+        Socket().use { client ->
+            client.connect(java.net.InetSocketAddress("127.0.0.1", port), 1000)
+            while (client.getInputStream().read() >= 0) { }
+        }
+        server.join(2000)
+        assertFalse("fixture listener did not close", server.isAlive)
+        RuntimeHealth.requireFreePort(port)
     }
     @Test fun healthRequiresAuthenticatedOkResponse() {
         ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { listener ->

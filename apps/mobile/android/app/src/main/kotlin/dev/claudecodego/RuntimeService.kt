@@ -9,6 +9,21 @@ import android.os.SystemClock
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+private fun terminateRuntimeProcess(process: Process) {
+    if (!process.isAlive) return
+    process.destroy()
+    try {
+        if (!process.waitFor(4, TimeUnit.SECONDS)) {
+            process.destroyForcibly()
+            process.waitFor(2, TimeUnit.SECONDS)
+        }
+    } catch (_: InterruptedException) {
+        process.destroyForcibly()
+        Thread.currentThread().interrupt()
+    }
+}
 
 class RuntimeService : Service() {
     private val worker = Executors.newSingleThreadExecutor()
@@ -40,7 +55,7 @@ class RuntimeService : Service() {
                 val log = RuntimeDiagnostics(builder.environment().filterKeys { Regex("(?i)token|key|secret|password").containsMatchIn(it) }.values.toList())
                 diagnostics = log
                 val child = builder.start(); process = child
-                if (stopping) { child.destroyForcibly(); return@execute }
+                if (stopping) { terminateRuntimeProcess(child); return@execute }
                 drain = Thread({ log.drain(child.inputStream) }, "runtime-output").apply { isDaemon = true; start() }
                 wakeLock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "claudecodego:runtime").apply { setReferenceCounted(false); acquire(60 * 60 * 1000L) }
                 update(true, "starting", "Waiting for authenticated Bridge health")
@@ -64,7 +79,7 @@ class RuntimeService : Service() {
             } catch (e: Exception) {
                 if (!stopping) update(false, "error", (e as? NativeFailure)?.message ?: "Runtime launch failed; check packaged ABI and executables", diagnostic = diagnostics?.snapshot(), code = (e as? NativeFailure)?.code ?: "launch_failed")
             } finally {
-                process?.let { it.destroy(); if (it.isAlive) it.destroyForcibly() }; process = null
+                process?.let(::terminateRuntimeProcess); process = null
                 drain?.join(1000); releaseWakeLock(); stopSelf()
             }
         }
@@ -73,7 +88,7 @@ class RuntimeService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onDestroy() {
         stopping = true
-        process?.let { it.destroy(); if (it.isAlive) it.destroyForcibly() }
+        process?.destroy()
         NativeHub.stopRpc()
         releaseWakeLock(); worker.shutdownNow()
         if (state == "running" || state == "starting" || state == "stopping") update(false, "stopped", "Runtime service stopped")

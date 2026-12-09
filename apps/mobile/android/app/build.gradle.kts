@@ -3,6 +3,7 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("dev.flutter.flutter-gradle-plugin")
 }
+val stableDebugKeystorePath = System.getenv("CCG_DEBUG_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
 android {
     namespace = "dev.claudecodego"
     compileSdk = maxOf(36, flutter.compileSdkVersion)
@@ -20,7 +21,22 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     buildFeatures { aidl = true }
+    if (stableDebugKeystorePath != null) {
+        signingConfigs {
+            create("ccgStableDebug") {
+                storeFile = file(stableDebugKeystorePath)
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
+    }
     buildTypes {
+        getByName("debug") {
+            if (stableDebugKeystorePath != null) {
+                signingConfig = signingConfigs.getByName("ccgStableDebug")
+            }
+        }
         getByName("release") {
             // Supply a release keystore before distribution; do not ship debug signing.
             isMinifyEnabled = false
