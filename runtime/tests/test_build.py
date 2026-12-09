@@ -14,6 +14,14 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(LOCK['proot']['version'], '5.1.107.104')
         self.assertIn('github.com/termux/proot/', LOCK['proot']['url'])
 
+    def test_android_shmem_uses_private_guest_tmp_fallback(self):
+        root = pathlib.Path(__file__).resolve().parents[1]
+        header = (root / "shmem-android-path.h").read_text()
+        native = (root / "native_build.py").read_text()
+        self.assertIn('#define _PATH_TMP "/tmp/"', header)
+        self.assertIn('"-include", shmem_android_paths', native)
+        self.assertIn("private rootfs", header)
+
     def test_checksum_rejects_changed_bytes(self):
         with tempfile.TemporaryDirectory() as directory:
             p = pathlib.Path(directory)/'source'; p.write_bytes(b'official')

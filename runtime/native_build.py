@@ -32,7 +32,8 @@ def build_native(args, cache, work):
     common = [str(cc), "-O2", "-fPIC", "-D_GNU_SOURCE", "-D_FILE_OFFSET_BITS=64", "-ffile-prefix-map=" + str(ROOT) + "=.", "-fdebug-prefix-map=" + str(ROOT) + "=."]
     run([*common, "-I" + str(prefix / "include"), "-I" + str(talloc), "-c", talloc / "talloc.c", "-o", native / "talloc.o"])
     run([toolchain / "llvm-ar", "rcsD", prefix / "lib/libtalloc.a", native / "talloc.o"])
-    run([*common, "-std=c11", "-I" + str(shmem), "-c", shmem / "shmem.c", "-o", native / "shmem.o"])
+    shmem_android_paths = ROOT / "runtime/shmem-android-path.h"
+    run([*common, "-std=c11", "-include", shmem_android_paths, "-I" + str(shmem), "-c", shmem / "shmem.c", "-o", native / "shmem.o"])
     run([toolchain / "llvm-ar", "rcsD", prefix / "lib/libandroid-shmem.a", native / "shmem.o"])
     env = os.environ.copy()
     env.update({"CC": str(cc), "LD": str(cc), "AR": str(toolchain / "llvm-ar"),
