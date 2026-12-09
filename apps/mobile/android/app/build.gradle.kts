@@ -23,6 +23,7 @@ android {
         getByName("release") {
             // Supply a release keystore before distribution; do not ship debug signing.
             isMinifyEnabled = false
+            isShrinkResources = false
         }
     }
     testOptions { unitTests.isReturnDefaultValues = true }

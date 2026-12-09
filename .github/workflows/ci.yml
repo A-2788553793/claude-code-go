@@ -45,3 +45,4 @@ jobs:
         with:
           name: claude-code-go-arm64-debug
           path: apps/mobile/build/app/outputs/flutter-apk/app-debug.apk
+          if-no-files-found: error
