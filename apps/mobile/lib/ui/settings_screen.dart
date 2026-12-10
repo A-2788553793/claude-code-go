@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 
 // Flutter 3.35 compatibility: retain the pre-extraction Material entrypoint.
@@ -9,7 +10,9 @@ import 'package:uuid/uuid.dart';
 import '../localization.dart';
 import '../models.dart';
 import '../theme.dart';
+import '../version.dart';
 import '../workspace_controller.dart';
+import 'model_connection.dart';
 import 'runtime_setup_card.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -27,7 +30,9 @@ class _SettingsScreenState extends State<SettingsScreen>
   late String profileId;
   late ConnectionProfile loadedProfile;
   bool managedModeEdited = false;
-  String authType = 'api-key', permissionMode = 'default';
+  int profileMenuResets = 0;
+  String permissionMode = 'default';
+  late final ModelConnectionDraft draft = ModelConnectionDraft(c.profile);
   bool saving = false,
       advanced = false,
       managedRuntime = false,
@@ -47,8 +52,8 @@ class _SettingsScreenState extends State<SettingsScreen>
     managedRuntime = p.managedRuntime;
     autoStartRuntime = p.autoStartRuntime;
     advanced = !p.managedRuntime && p.bridgeToken.isNotEmpty;
-    authType = p.authType;
     permissionMode = p.permissionMode;
+    draft.load(p);
     final data = {
       ...p.toPublicJson(),
       'bridgeToken': p.bridgeToken,
@@ -59,9 +64,6 @@ class _SettingsScreenState extends State<SettingsScreen>
       'name',
       'bridgeUrl',
       'bridgeToken',
-      'baseUrl',
-      'credential',
-      'model',
       'cwd',
       'claudeExecutable',
       'rootfsPath',
@@ -91,7 +93,10 @@ class _SettingsScreenState extends State<SettingsScreen>
       ? current
       : value(key);
 
-  ConnectionProfile _profile() => ConnectionProfile(
+  ConnectionProfile _profile() => draft.applyTo(_runtimeProfile());
+
+  /// Everything except the model connection, which [draft] supplies.
+  ConnectionProfile _runtimeProfile() => ConnectionProfile(
     id: profileId,
     name: value('name'),
     bridgeUrl: _preserveRuntimeValue(
@@ -104,10 +109,6 @@ class _SettingsScreenState extends State<SettingsScreen>
       loadedProfile.bridgeToken,
       c.profile.bridgeToken,
     ),
-    baseUrl: value('baseUrl'),
-    authType: authType,
-    credential: value('credential'),
-    model: value('model'),
     cwd: value('cwd'),
     claudeExecutable: value('claudeExecutable'),
     permissionMode: permissionMode,
@@ -126,11 +127,65 @@ class _SettingsScreenState extends State<SettingsScreen>
         (profileId == c.profile.id
             ? c.profile.autoStartRuntime
             : autoStartRuntime),
+    defaultMode: loadedProfile.defaultMode,
   );
-  Future<bool> _save({bool connect = false}) async {
+
+  /// Whether the form differs from the stored profile (or was never saved).
+  bool get _dirty {
+    ConnectionProfile? saved;
+    for (final p in c.profiles) {
+      if (p.id == profileId) saved = p;
+    }
+    if (saved == null) return true;
+    String signature(ConnectionProfile p) => jsonEncode(
+      {
+        ...p.toPublicJson(),
+        'baseUrl': normalizeBaseUrl(p.baseUrl),
+        'credential': p.credential,
+        'bridgeToken': p.bridgeToken,
+        'phoneToken': p.phoneToken,
+      }..removeWhere(
+        (key, _) => const {
+          'managedRuntime',
+          'autoStartRuntime',
+          'defaultMode',
+        }.contains(key),
+      ),
+    );
+    return signature(_profile()) != signature(saved);
+  }
+
+  /// Asks before unsaved edits are thrown away (3.3).
+  Future<bool> _confirmDiscard() async {
+    if (!_dirty) return true;
+    final discard = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(tr(context, 'Discard changes?')),
+        content: Text(
+          tr(context, 'Changes to this profile have not been saved.'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(tr(context, 'Keep editing')),
+          ),
+          FilledButton(
+            key: const ValueKey('discard-changes'),
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(tr(context, 'Discard')),
+          ),
+        ],
+      ),
+    );
+    return discard == true;
+  }
+
+  Future<bool> _save({bool connect = false, bool test = false}) async {
     if (c.managedBusy || saving || !form.currentState!.validate()) return false;
     setState(() => saving = true);
     try {
+      if (test && !await testModelConnection(context, c, draft)) return false;
       await c.saveProfile(_profile());
       if (connect) await c.connect();
       if (mounted) {
@@ -178,16 +233,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: c,
     builder: (context, _) => Scaffold(
-      appBar: AppBar(
-        title: Text(tr(context, 'Settings')),
-        actions: [
-          TextButton(
-            onPressed: saving || c.managedBusy ? null : () => _save(),
-            child: Text(tr(context, 'Save')),
-          ),
-          const SizedBox(width: 8),
-        ],
-      ),
+      appBar: AppBar(title: Text(tr(context, 'Settings'))),
       body: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 800),
@@ -196,20 +242,6 @@ class _SettingsScreenState extends State<SettingsScreen>
             child: ListView(
               padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
               children: [
-                Text(
-                  tr(context, 'Make it your workspace.'),
-                  style: const TextStyle(
-                    fontSize: 26,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: -.7,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  tr(context, 'Your bridge. Your model. Your device.'),
-                  style: const TextStyle(color: GoColors.muted, height: 1.5),
-                ),
-                const SizedBox(height: 24),
                 InputDecorator(
                   decoration: InputDecoration(
                     labelText: tr(context, 'Language'),
@@ -235,25 +267,34 @@ class _SettingsScreenState extends State<SettingsScreen>
                     Expanded(
                       child: DropdownButtonFormField<String>(
                         isExpanded: true,
-                        key: ValueKey('profile:$profileId'),
-                        initialValue: c.profiles.any((p) => p.id == profileId)
-                            ? profileId
-                            : null,
+                        key: ValueKey(
+                          'profile:$profileId:${c.profiles.length}:$profileMenuResets',
+                        ),
+                        initialValue: profileId,
                         decoration: InputDecoration(
                           labelText: tr(context, 'Saved profile'),
                         ),
-                        items: c.profiles
-                            .map(
-                              (p) => DropdownMenuItem(
-                                value: p.id,
-                                child: Text(p.name),
-                              ),
-                            )
-                            .toList(),
+                        items: [
+                          for (final p in c.profiles)
+                            DropdownMenuItem(value: p.id, child: Text(p.name)),
+                          // A new profile shows up before its first save (3.3).
+                          if (!c.profiles.any((p) => p.id == profileId))
+                            DropdownMenuItem(
+                              value: profileId,
+                              child: Text(tr(context, 'Unsaved profile')),
+                            ),
+                        ],
                         onChanged: saving || c.managedBusy
                             ? null
                             : (id) async {
-                                if (id == null) return;
+                                if (id == null || id == profileId) return;
+                                if (!await _confirmDiscard()) {
+                                  // Rebuild the menu so it shows this profile again.
+                                  if (mounted) {
+                                    setState(() => profileMenuResets++);
+                                  }
+                                  return;
+                                }
                                 final selected = c.profiles.firstWhere(
                                   (p) => p.id == id,
                                 );
@@ -267,16 +308,20 @@ class _SettingsScreenState extends State<SettingsScreen>
                       tooltip: tr(context, 'New profile'),
                       onPressed: saving || c.managedBusy
                           ? null
-                          : () => setState(() {
-                              _load(
-                                ConnectionProfile(
-                                  id: const Uuid().v4(),
-                                  name: tr(context, 'New workspace'),
-                                  bridgeToken: _token(),
-                                  phoneToken: _token(),
-                                ),
-                              );
-                            }),
+                          : () async {
+                              final name = tr(context, 'New workspace');
+                              if (!await _confirmDiscard() || !mounted) return;
+                              setState(() {
+                                _load(
+                                  ConnectionProfile(
+                                    id: const Uuid().v4(),
+                                    name: name,
+                                    bridgeToken: _token(),
+                                    phoneToken: _token(),
+                                  ),
+                                );
+                              });
+                            },
                       icon: const Icon(Icons.add),
                     ),
                   ],
@@ -287,11 +332,111 @@ class _SettingsScreenState extends State<SettingsScreen>
                   RuntimeSetupCard(
                     controller: c,
                     onInstall: () async {
-                      if (!await _save()) return;
+                      // Installing needs no API key; save valid edits first.
+                      if (_dirty && form.currentState!.validate()) {
+                        await _save();
+                      }
                       await c.installAndStartManagedRuntime();
                       if (mounted) setState(() => _load(c.profile));
                     },
                   ),
+                _section(
+                  tr(context, 'MODEL CONNECTION'),
+                  tr(
+                    context,
+                    'Use the official API or any relay. Settings are applied when you connect.',
+                  ),
+                ),
+                ModelConnectionFields(controller: c, draft: draft),
+                _field(
+                  'cwd',
+                  tr(context, 'Default workspace path'),
+                  required: true,
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 14),
+                  child: DropdownButtonFormField<String>(
+                    isExpanded: true,
+                    key: ValueKey('permission:$profileId:$permissionMode'),
+                    initialValue: permissionMode,
+                    decoration: InputDecoration(
+                      labelText: tr(context, 'Tool permissions'),
+                    ),
+                    items: [
+                      DropdownMenuItem(
+                        value: 'default',
+                        child: Text(tr(context, 'Ask for permission')),
+                      ),
+                      DropdownMenuItem(
+                        value: 'acceptEdits',
+                        child: Text(tr(context, 'Accept file edits')),
+                      ),
+                    ],
+                    onChanged: (value) =>
+                        setState(() => permissionMode = value!),
+                  ),
+                ),
+                if (advanced) ...[
+                  _field(
+                    'claudeExecutable',
+                    tr(context, 'Claude executable (optional)'),
+                    hint: '/usr/local/bin/claude',
+                  ),
+                ],
+                _section(
+                  tr(context, 'PHONE CAPABILITIES'),
+                  tr(
+                    context,
+                    'Access is granted through Android system dialogs. Root is independent of Desktop / CLI mode.',
+                  ),
+                ),
+                _capability(
+                  tr(context, 'Accessibility'),
+                  tr(context, 'UI tree, gestures and global keys'),
+                  'accessibility',
+                  Icons.touch_app_outlined,
+                  tr(context, 'Open settings'),
+                  () => c.nativeAction('openAccessibilitySettings'),
+                ),
+                _capability(
+                  tr(context, 'Screen capture'),
+                  tr(context, 'Accessibility screenshot or MediaProjection'),
+                  'screenshot',
+                  Icons.screenshot_outlined,
+                  tr(context, 'Request'),
+                  () => c.nativeAction('requestScreenCapture'),
+                ),
+                _capability(
+                  'Shizuku',
+                  tr(context, 'Optional shell-identity UserService'),
+                  'shizuku',
+                  Icons.developer_mode_outlined,
+                  tr(context, 'Request'),
+                  () => c.nativeAction('requestShizuku'),
+                ),
+                _capability(
+                  tr(context, 'Root service'),
+                  tr(context, 'Optional Android host root · not PRoot root'),
+                  'root',
+                  Icons.admin_panel_settings_outlined,
+                  tr(context, 'Request'),
+                  () => c.nativeAction('requestRoot'),
+                ),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    onPressed: c.refreshNative,
+                    icon: const Icon(Icons.refresh, size: 16),
+                    label: Text(tr(context, 'Refresh capabilities')),
+                  ),
+                ),
+                _section(
+                  tr(context, 'ADVANCED'),
+                  tr(
+                    context,
+                    'Remote Bridge or an existing manual installation',
+                  ),
+                ),
                 SwitchListTile.adaptive(
                   key: const ValueKey('advanced-settings'),
                   contentPadding: EdgeInsets.zero,
@@ -356,155 +501,6 @@ class _SettingsScreenState extends State<SettingsScreen>
                     ),
                   ),
                 ],
-                _section(
-                  tr(context, 'MODEL & RELAY'),
-                  tr(
-                    context,
-                    'A saved credential is applied to the bridge on Connect.',
-                  ),
-                ),
-                _field(
-                  'baseUrl',
-                  tr(context, 'Anthropic-compatible base URL'),
-                  hint: 'https://api.anthropic.com',
-                  url: true,
-                ),
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 14),
-                  child: DropdownButtonFormField<String>(
-                    isExpanded: true,
-                    key: ValueKey('auth:$profileId:$authType'),
-                    initialValue: authType,
-                    decoration: InputDecoration(
-                      labelText: tr(context, 'Relay authentication'),
-                    ),
-                    items: [
-                      DropdownMenuItem(
-                        value: 'api-key',
-                        child: Text(tr(context, 'API key · x-api-key')),
-                      ),
-                      DropdownMenuItem(
-                        value: 'bearer',
-                        child: Text(tr(context, 'Auth token · Bearer')),
-                      ),
-                    ],
-                    onChanged: (value) => setState(() => authType = value!),
-                  ),
-                ),
-                _field(
-                  'credential',
-                  authType == 'bearer'
-                      ? tr(context, 'Relay auth token')
-                      : tr(context, 'Relay API key'),
-                  secret: true,
-                ),
-                _field(
-                  'model',
-                  tr(context, 'Model identifier'),
-                  required: true,
-                ),
-                _field(
-                  'cwd',
-                  tr(context, 'Default workspace path'),
-                  required: true,
-                ),
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 14),
-                  child: DropdownButtonFormField<String>(
-                    isExpanded: true,
-                    key: ValueKey('permission:$profileId:$permissionMode'),
-                    initialValue: permissionMode,
-                    decoration: InputDecoration(
-                      labelText: tr(context, 'Tool permissions'),
-                    ),
-                    items: [
-                      DropdownMenuItem(
-                        value: 'default',
-                        child: Text(tr(context, 'Ask for permission')),
-                      ),
-                      DropdownMenuItem(
-                        value: 'acceptEdits',
-                        child: Text(tr(context, 'Accept file edits')),
-                      ),
-                    ],
-                    onChanged: (value) =>
-                        setState(() => permissionMode = value!),
-                  ),
-                ),
-                if (advanced) ...[
-                  _field(
-                    'claudeExecutable',
-                    tr(context, 'Claude executable (optional)'),
-                    hint: '/usr/local/bin/claude',
-                  ),
-                ],
-                const SizedBox(height: 4),
-                FilledButton.icon(
-                  onPressed: saving || c.busy || c.managedBusy
-                      ? null
-                      : () => _save(
-                          connect:
-                              !c.needsLocalSetup || c.profile.managedRuntime,
-                        ),
-                  icon: const Icon(Icons.link),
-                  label: Text(
-                    saving
-                        ? tr(context, 'Saving…')
-                        : tr(
-                            context,
-                            c.needsLocalSetup && !c.profile.managedRuntime
-                                ? 'Save model settings'
-                                : 'Save & connect',
-                          ),
-                  ),
-                ),
-                _section(
-                  tr(context, 'PHONE CAPABILITIES'),
-                  tr(
-                    context,
-                    'Access is granted through Android system dialogs. Root is independent of Desktop / CLI mode.',
-                  ),
-                ),
-                _capability(
-                  tr(context, 'Accessibility'),
-                  tr(context, 'UI tree, gestures and global keys'),
-                  'accessibility',
-                  Icons.touch_app_outlined,
-                  tr(context, 'Open settings'),
-                  () => c.nativeAction('openAccessibilitySettings'),
-                ),
-                _capability(
-                  tr(context, 'Screen capture'),
-                  tr(context, 'Accessibility screenshot or MediaProjection'),
-                  'screenshot',
-                  Icons.screenshot_outlined,
-                  tr(context, 'Request'),
-                  () => c.nativeAction('requestScreenCapture'),
-                ),
-                _capability(
-                  'Shizuku',
-                  tr(context, 'Optional shell-identity UserService'),
-                  'shizuku',
-                  Icons.developer_mode_outlined,
-                  tr(context, 'Request'),
-                  () => c.nativeAction('requestShizuku'),
-                ),
-                _capability(
-                  tr(context, 'Root service'),
-                  tr(context, 'Optional Android host root · not PRoot root'),
-                  'root',
-                  Icons.admin_panel_settings_outlined,
-                  tr(context, 'Request'),
-                  () => c.nativeAction('requestRoot'),
-                ),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: TextButton.icon(
-                    onPressed: c.refreshNative,
-                    icon: const Icon(Icons.refresh, size: 16),
-                    label: Text(tr(context, 'Refresh capabilities')),
-                  ),
-                ),
                 if (advanced) ...[
                   _section(
                     tr(context, 'LOCAL RUNTIME'),
@@ -630,26 +626,22 @@ class _SettingsScreenState extends State<SettingsScreen>
                   Padding(
                     padding: const EdgeInsets.only(top: 16),
                     child: Text(
-                      tr(context, c.error!),
+                      c.localizedError(c.languageCode)!,
                       style: TextStyle(
                         color: Theme.of(context).colorScheme.error,
                         height: 1.5,
                       ),
                     ),
                   ),
-                const SizedBox(height: 28),
-                const Divider(),
-                const SizedBox(height: 12),
+                _section(tr(context, 'ABOUT'), ''),
                 const Text(
                   'Claude Code Go',
                   style: TextStyle(fontWeight: FontWeight.w600),
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  tr(
-                    context,
-                    'Independent client · protocol v1 · 0.2.0\nIncludes an offline runtime. Native capabilities and model compatibility require device verification.',
-                  ),
+                  tr(context, 'Version {version}', {'version': appVersion}),
+                  key: const ValueKey('about-version'),
                   style: const TextStyle(
                     fontSize: 12,
                     color: GoColors.muted,
@@ -657,6 +649,32 @@ class _SettingsScreenState extends State<SettingsScreen>
                   ),
                 ),
               ],
+            ),
+          ),
+        ),
+      ),
+      // The single primary action (3.1), reachable from every section.
+      bottomNavigationBar: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+          child: FilledButton.icon(
+            key: const ValueKey('save-settings'),
+            onPressed: saving || c.busy || c.managedBusy
+                ? null
+                : () => _save(
+                    test: true,
+                    connect: !c.needsLocalSetup || c.profile.managedRuntime,
+                  ),
+            icon: const Icon(Icons.link),
+            label: Text(
+              saving
+                  ? tr(context, 'Saving…')
+                  : tr(
+                      context,
+                      c.needsLocalSetup && !c.profile.managedRuntime
+                          ? 'Save'
+                          : 'Save & connect',
+                    ),
             ),
           ),
         ),
@@ -678,15 +696,17 @@ class _SettingsScreenState extends State<SettingsScreen>
             color: GoColors.amber,
           ),
         ),
-        const SizedBox(height: 8),
-        Text(
-          subtitle,
-          style: const TextStyle(
-            fontSize: 12,
-            height: 1.6,
-            color: GoColors.muted,
+        if (subtitle.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Text(
+            subtitle,
+            style: const TextStyle(
+              fontSize: 12,
+              height: 1.6,
+              color: GoColors.muted,
+            ),
           ),
-        ),
+        ],
       ],
     ),
   );
@@ -827,6 +847,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     for (final field in fields.values) {
       field.dispose();
     }
+    draft.dispose();
     super.dispose();
   }
 }

@@ -142,6 +142,26 @@ void main() {
       );
     },
   );
+  test('notification permission is requested before installing', () async {
+    final native = ManagedNative()..readyOnStart = true;
+    final c = WorkspaceController(
+      store: MemoryProfileStore(),
+      native: native,
+      languageStore: MemoryLanguageStore('en'),
+      managedPollInterval: const Duration(milliseconds: 1),
+      bridgeFactory: (_) => throw StateError('no bridge in this test'),
+    );
+    await c.initialize();
+    final install = c.installAndStartManagedRuntime();
+    await until(() => native.calls.contains('installManagedRuntime'));
+    final permission = native.calls.indexOf('requestNotificationPermission');
+    expect(permission, isNonNegative);
+    expect(permission, lessThan(native.calls.indexOf('installManagedRuntime')));
+    native.installation('ready', progress: 1);
+    await install;
+    c.dispose();
+    await native.stream.close();
+  });
   test('bootstrap progress rejects non-finite values and clamps bounds', () {
     expect(RuntimeBootstrap({'progress': double.nan}).progress, isNull);
     expect(RuntimeBootstrap({'progress': 2}).progress, 1);

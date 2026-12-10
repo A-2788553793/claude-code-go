@@ -136,7 +136,6 @@ void main() {
           final settings = find.byType(SettingsScreen);
           expect(settings, findsOneWidget);
           expect(find.text('设置'), findsOneWidget);
-          expect(find.text('打造你的工作区。'), findsOneWidget);
           expect(find.text('语言'), findsOneWidget);
           final settingsState = tester.state(settings);
           final selector = tester.widget<DropdownButton<String>>(
@@ -165,8 +164,8 @@ void main() {
           expect(await language.load(), 'en');
           expect(tester.state(settings), same(settingsState));
           expect(find.text('Settings'), findsOneWidget);
-          await _showHeading(tester, 'Make it your workspace.');
-          expect(find.text('Make it your workspace.'), findsOneWidget);
+          await _showHeading(tester, 'Language');
+          expect(find.text('Language'), findsOneWidget);
           _expectLocale(tester, settings, 'en');
           await _showSetting(tester, 'setting-field-name');
           expect(_fieldText(tester, 'name'), 'Unsaved profile 草稿');
@@ -179,8 +178,8 @@ void main() {
           expect(await language.load(), 'zh');
           expect(tester.state(settings), same(settingsState));
           expect(find.text('设置'), findsOneWidget);
-          await _showHeading(tester, '打造你的工作区。');
-          expect(find.text('打造你的工作区。'), findsOneWidget);
+          await _showHeading(tester, '语言');
+          expect(find.text('语言'), findsOneWidget);
           _expectLocale(tester, settings, 'zh');
           await _showSetting(tester, 'setting-field-name');
           expect(_fieldText(tester, 'name'), 'Unsaved profile 草稿');

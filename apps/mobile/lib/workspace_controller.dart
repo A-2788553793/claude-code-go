@@ -5,7 +5,10 @@ import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
 
 import 'bridge_client.dart';
+import 'bridge_errors.dart';
 import 'event_reducer.dart';
+import 'localization.dart';
+import 'model_catalog.dart';
 import 'models.dart';
 import 'native_gateway.dart';
 import 'storage.dart';
@@ -18,18 +21,21 @@ class _ManagedCancelled implements Exception {
 }
 
 typedef BridgeFactory = BridgeClient Function(ConnectionProfile profile);
+typedef ModelCatalogFactory = ModelCatalog Function();
 
 class WorkspaceController extends ChangeNotifier {
   WorkspaceController({
     required this.store,
     required this.native,
     BridgeFactory? bridgeFactory,
+    ModelCatalogFactory? modelCatalogFactory,
     LanguageStore? languageStore,
     this.managedStartupTimeout = const Duration(seconds: 60),
     this.managedInstallTimeout = const Duration(minutes: 20),
     this.managedPollInterval = const Duration(milliseconds: 500),
   }) : languageStore = languageStore ?? DeviceLanguageStore(),
-       _bridgeFactory = bridgeFactory ?? BridgeClient.new;
+       _bridgeFactory = bridgeFactory ?? BridgeClient.new,
+       _modelCatalogFactory = modelCatalogFactory ?? ModelCatalog.new;
   final LanguageStore languageStore;
   final Duration managedStartupTimeout,
       managedInstallTimeout,
@@ -85,9 +91,48 @@ class WorkspaceController extends ChangeNotifier {
   final ProfileStore store;
   final NativeGateway native;
   final BridgeFactory _bridgeFactory;
+  final ModelCatalogFactory _modelCatalogFactory;
   final _uuid = const Uuid();
   bool initialized = false, busy = false, sending = false, _disposed = false;
-  String? error, selectedSessionId;
+  String? selectedSessionId;
+  String? _error;
+
+  /// Input the Bridge rejected (VALIDATION_ERROR `field`) for [error].
+  String? errorField;
+
+  /// English template (or sanitized raw text) of the current error; render
+  /// it with [localizedError].
+  String? get error => _error;
+  set error(String? value) {
+    _error = value;
+    errorField = null;
+  }
+
+  /// [error] in [languageCode], naming the invalid field when known.
+  String? localizedError(String languageCode) {
+    final value = _error;
+    if (value == null) return null;
+    return errorField == null
+        ? translate(languageCode, value)
+        : localizeBridgeError(
+            languageCode,
+            message: value,
+            code: 'VALIDATION_ERROR',
+            field: errorField,
+          );
+  }
+
+  /// Records [cause], mapping Bridge error codes to localized templates.
+  void _fail(Object cause) {
+    if (cause is BridgeException &&
+        bridgeErrorTemplates.containsKey(cause.code)) {
+      error = bridgeErrorTemplates[cause.code];
+      if (cause.code == 'VALIDATION_ERROR') errorField = cause.field;
+    } else {
+      error = _sanitize(cause);
+    }
+  }
+
   BridgeConnection connection = BridgeConnection.disconnected;
   List<ConnectionProfile> profiles = [];
   late ConnectionProfile profile;
@@ -126,9 +171,11 @@ class WorkspaceController extends ChangeNotifier {
     }
     _persistedLanguageCode = _languageCode;
     try {
+      final selected = await store.selectedId();
       profiles = await store.load();
       if (profiles.isEmpty) profiles = [ConnectionProfile(id: _uuid.v4())];
-      final selected = await store.selectedId();
+      // One built-in runtime per installation: managed profiles share tokens.
+      profiles = withInstallTokens(profiles, installTokens(profiles, selected));
       profile = profiles.firstWhere(
         (p) => p.id == selected,
         orElse: () => profiles.first,
@@ -207,10 +254,16 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   Future<void> _persistManagedProfile(ConnectionProfile next) async {
-    final updated = [
-      for (final p in profiles)
-        if (p.id == next.id) next else p,
-    ];
+    final updated = withInstallTokens(
+      [
+        for (final p in profiles)
+          if (p.id == next.id) next else p,
+      ],
+      next.managedRuntime
+          ? (bridge: next.bridgeToken, phone: next.phoneToken)
+          : installTokens(profiles),
+    );
+    next = updated.firstWhere((p) => p.id == next.id);
     await store.save(updated, next.id);
     profiles = updated;
     profile = next;
@@ -303,6 +356,8 @@ class WorkspaceController extends ChangeNotifier {
     managedDiagnostic = null;
     _notify();
     try {
+      await _requestNotificationPermission();
+      _checkManaged(generation);
       _nativeSnapshot(await native.invoke('runtimeInstallStatus'));
       _checkManaged(generation);
       if (!bootstrap.ready) {
@@ -315,10 +370,16 @@ class WorkspaceController extends ChangeNotifier {
         await _waitForInstallation(generation);
       }
       _checkManaged(generation);
-      final bridgeToken = profile.bridgeToken.isEmpty
+      // The runtime may already run with another managed profile's tokens.
+      final shared = installTokens(profiles, profile.id);
+      final bridgeToken = shared.bridge.isNotEmpty
+          ? shared.bridge
+          : profile.bridgeToken.isEmpty
           ? _newRuntimeToken()
           : profile.bridgeToken;
-      var phoneToken = profile.phoneToken;
+      var phoneToken = shared.bridge.isNotEmpty
+          ? shared.phone
+          : profile.phoneToken;
       if (phoneToken.isEmpty) {
         do {
           phoneToken = _newRuntimeToken();
@@ -376,6 +437,17 @@ class WorkspaceController extends ChangeNotifier {
     }
   }
 
+  /// Android 13+ hides the foreground-service notification (with its Stop and
+  /// Cancel actions) until POST_NOTIFICATIONS is granted. Denial is fine.
+  Future<void> _requestNotificationPermission() async {
+    if (capabilities['platform'] == 'unavailable') return;
+    try {
+      await native.invoke('requestNotificationPermission');
+    } catch (_) {
+      // Older hosts or other platforms do not implement it.
+    }
+  }
+
   Future<void> nativeAction(String method, [JsonMap? arguments]) async {
     await _guard(() async {
       final result = await native.invoke(method, arguments);
@@ -411,22 +483,64 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> saveProfile(ConnectionProfile value) async {
     if (managedBusy) throw StateError('Wait for runtime setup to finish.');
-    await store.save([
-      for (final p in profiles)
-        if (p.id != value.id) p,
-      value,
-    ], value.id);
+    final shared = installTokens(profiles, value.id);
+    if (value.managedRuntime &&
+        value.bridgeToken.isEmpty &&
+        shared.bridge.isNotEmpty) {
+      value = value.copyWith(
+        bridgeToken: shared.bridge,
+        phoneToken: shared.phone,
+      );
+    }
+    final next = withInstallTokens(
+      [
+        for (final p in profiles)
+          if (p.id != value.id) p,
+        value,
+      ],
+      value.managedRuntime && value.bridgeToken.isNotEmpty
+          ? (bridge: value.bridgeToken, phone: value.phoneToken)
+          : shared,
+    );
+    await store.save(next, value.id);
     await disconnect();
-    profiles = [
-      for (final p in profiles)
-        if (p.id != value.id) p,
-      value,
-    ];
+    profiles = next;
+    value = next.last;
     profile = value;
     _timelines.clear();
     sessions = [];
     selectedSessionId = null;
     _notify();
+  }
+
+  /// Saves only the model connection of the current profile (onboarding
+  /// step 2). Allowed while the runtime installs: the managed start-up
+  /// connects with these settings when it finishes.
+  Future<void> saveModelConnection(ConnectionProfile edited) async {
+    final next = profile.copyWith(
+      baseUrl: edited.baseUrl,
+      protocol: edited.protocol,
+      authType: edited.authType,
+      credential: edited.credential,
+      model: edited.model,
+      smallModel: edited.smallModel,
+      models: edited.models,
+    );
+    final updated = [
+      for (final p in profiles)
+        if (p.id == next.id) next else p,
+    ];
+    if (!updated.any((p) => p.id == next.id)) updated.add(next);
+    await store.save(updated, next.id);
+    profiles = updated;
+    profile = next;
+    _notify();
+    if (managedBusy || _disposed) return;
+    if (connected ||
+        !needsLocalSetup ||
+        (profile.managedRuntime && runtime['healthy'] == true)) {
+      await connect();
+    }
   }
 
   Future<void> selectProfile(ConnectionProfile value) async {
@@ -471,7 +585,7 @@ class WorkspaceController extends ChangeNotifier {
     } catch (e) {
       if (generation != _generation) return;
       connection = BridgeConnection.disconnected;
-      error = _sanitize(e);
+      _fail(e);
       _notify();
     }
   }
@@ -561,7 +675,7 @@ class WorkspaceController extends ChangeNotifier {
       return;
     }
     connection = BridgeConnection.reconnecting;
-    error = _sanitize(cause);
+    _fail(cause);
     final seconds = min(20, 1 << min(_attempt++, 4));
     _reconnect = Timer(Duration(seconds: seconds), () async {
       await _eventSubscription?.cancel();
@@ -592,6 +706,7 @@ class WorkspaceController extends ChangeNotifier {
     _notify();
   }
 
+  /// A blank [title] lets the Bridge title the session from the first message.
   Future<void> createSession(String title, String cwd, SessionMode mode) async {
     await _guard(() async {
       final client = _client;
@@ -603,6 +718,84 @@ class WorkspaceController extends ChangeNotifier {
       sessions = [created, ...sessions];
       await selectSession(created.id);
     });
+  }
+
+  Future<void> renameSession(String id, String title) async {
+    if (title.trim().isEmpty) return;
+    await _guard(() async {
+      final client = _client;
+      if (client == null) {
+        throw const BridgeException('Connect to your bridge first.');
+      }
+      final updated = await client.renameSession(id, title);
+      if (_client != client || _disposed) return;
+      sessions = [
+        for (final s in sessions)
+          if (s.id == updated.id) updated else s,
+      ];
+    });
+  }
+
+  /// Deletes the session and its history; the Bridge stops its executor first.
+  Future<void> deleteSession(String id) async {
+    await _guard(() async {
+      final client = _client;
+      if (client == null) {
+        throw const BridgeException('Connect to your bridge first.');
+      }
+      await client.deleteSession(id);
+      if (_client != client || _disposed) return;
+      sessions = [
+        for (final s in sessions)
+          if (s.id != id) s,
+      ];
+      _timelines.remove(id);
+      if (selectedSessionId == id) {
+        ++_generation;
+        _reconnect?.cancel();
+        await _eventSubscription?.cancel();
+        _eventSubscription = null;
+        await _events?.close();
+        _events = null;
+        selectedSessionId = null;
+        if (connection == BridgeConnection.reconnecting) {
+          connection = BridgeConnection.connected;
+        }
+      }
+    });
+  }
+
+  /// Remembers the interface preselected for new sessions (onboarding step 3).
+  Future<void> setDefaultMode(SessionMode mode) async {
+    if (profile.defaultMode == mode) return;
+    final next = profile.copyWith(defaultMode: mode);
+    final updated = [
+      for (final p in profiles)
+        if (p.id == next.id) next else p,
+    ];
+    try {
+      await store.save(updated, next.id);
+    } catch (_) {
+      // Still use the choice for this run; it is only a preselection.
+    }
+    profiles = updated;
+    profile = next;
+    _notify();
+  }
+
+  /// Lists provider models from the phone (works before the runtime exists).
+  Future<List<String>> fetchModels(ConnectionProfile value) async {
+    final catalog = _modelCatalogFactory();
+    try {
+      return await catalog.fetch(
+        baseUrl: value.baseUrl,
+        protocol: value.protocol,
+        authType: value.effectiveAuthType,
+        credential: value.credential,
+      );
+    } finally {
+      catalog.close();
+    }
   }
 
   Future<bool> sendMessage(String text) async {
@@ -650,7 +843,7 @@ class WorkspaceController extends ChangeNotifier {
         localId,
         'Delivery unknown — check session before resending',
       );
-      error = _sanitize(e);
+      _fail(e);
       return false;
     } finally {
       sending = false;
@@ -695,7 +888,7 @@ class WorkspaceController extends ChangeNotifier {
     try {
       await action();
     } catch (e) {
-      error = _sanitize(e);
+      _fail(e);
     } finally {
       busy = false;
       _notify();

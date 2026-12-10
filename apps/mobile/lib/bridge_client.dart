@@ -7,8 +7,17 @@ import 'package:web_socket_channel/io.dart';
 import 'models.dart';
 
 class BridgeException implements Exception {
-  const BridgeException(this.message, {this.code = 'bridge_error'});
+  const BridgeException(
+    this.message, {
+    this.code = 'bridge_error',
+    this.field,
+    this.statusCode,
+  });
   final String message, code;
+
+  /// First invalid input reported by the Bridge for VALIDATION_ERROR.
+  final String? field;
+  final int? statusCode;
   @override
   String toString() => message;
 }
@@ -82,10 +91,14 @@ class BridgeClient {
     final req = http.Request(method, endpoint(path, query));
     req.headers.addAll({
       'Authorization': 'Bearer ${profile.bridgeToken}',
-      'Content-Type': 'application/json',
       'Accept': 'application/json',
     });
-    if (body != null) req.body = jsonEncode(body);
+    // Fastify rejects an empty body declared as JSON, so body-less requests
+    // (interrupt, delete) carry no Content-Type.
+    if (body != null) {
+      req.headers['Content-Type'] = 'application/json';
+      req.body = jsonEncode(body);
+    }
     final response = await http.Response.fromStream(
       await _http.send(req).timeout(const Duration(seconds: 20)),
     ).timeout(const Duration(seconds: 20));
@@ -102,6 +115,8 @@ class BridgeClient {
       throw BridgeException(
         error['message'] as String? ?? 'HTTP ${response.statusCode}',
         code: error['code'] as String? ?? 'http_error',
+        field: error['field'] as String?,
+        statusCode: response.statusCode,
       );
     }
     return data;
@@ -116,6 +131,9 @@ class BridgeClient {
       ((await request('GET', '/v1/sessions'))['sessions'] as List)
           .map((value) => GoSession.fromJson(objectMap(value)))
           .toList();
+
+  /// A blank [title] is omitted so the Bridge titles the session from the
+  /// first message (`autoTitle`).
   Future<GoSession> createSession(
     String title,
     String cwd,
@@ -124,9 +142,25 @@ class BridgeClient {
     await request(
       'POST',
       '/v1/sessions',
-      body: {'title': title, 'cwd': cwd, 'mode': mode.name},
+      body: {
+        if (title.trim().isNotEmpty) 'title': title.trim(),
+        'cwd': cwd,
+        'mode': mode.name,
+      },
     ),
   );
+  Future<GoSession> renameSession(String id, String title) async =>
+      GoSession.fromJson(
+        await request(
+          'PATCH',
+          '/v1/sessions/$id',
+          body: {'title': title.trim()},
+        ),
+      );
+  Future<void> deleteSession(String id) async {
+    await request('DELETE', '/v1/sessions/$id');
+  }
+
   Future<JsonMap> events(String id, int after) =>
       request('GET', '/v1/sessions/$id/events', query: {'after': '$after'});
   Future<void> sendMessage(String id, String text) async {

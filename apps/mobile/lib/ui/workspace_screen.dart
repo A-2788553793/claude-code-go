@@ -11,9 +11,18 @@ import '../theme.dart';
 import '../workspace_controller.dart';
 import 'file_explorer.dart';
 import 'message_cards.dart';
+import 'onboarding.dart';
 import 'settings_screen.dart';
-import 'runtime_setup_card.dart';
 import 'terminal_pane.dart';
+
+/// Display title: the Bridge title, else "Session · MM-dd HH:mm" (3.4).
+String sessionTitle(BuildContext context, GoSession session) {
+  if (session.hasTitle) return session.title;
+  final created = session.createdLabel;
+  return created.isEmpty
+      ? tr(context, 'Untitled session')
+      : tr(context, 'Session · {time}', {'time': created});
+}
 
 class WorkspaceScreen extends StatefulWidget {
   const WorkspaceScreen({super.key, required this.controller});
@@ -233,7 +242,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             child: Padding(
               padding: const EdgeInsets.symmetric(vertical: 12),
               child: Text(
-                tr(context, c.error!),
+                c.localizedError(c.languageCode)!,
                 maxLines: 4,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(fontSize: 12, height: 1.5),
@@ -259,7 +268,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                c.session!.title,
+                sessionTitle(context, c.session!),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
@@ -330,24 +339,26 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    tr(context, 'YOUR WORKSPACE'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 10,
-                      letterSpacing: 1.5,
-                      color: GoColors.muted,
-                    ),
-                  ),
-                  SizedBox(height: 4),
-                  Text(
-                    tr(context, 'Build from anywhere'),
+                    c.profile.model,
+                    key: const ValueKey('sidebar-model'),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w500,
                     ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    tr(context, '{status} · {profile}', {
+                      'status': c.connected
+                          ? tr(context, 'Connected')
+                          : tr(context, 'Not connected'),
+                      'profile': c.profile.name,
+                    }),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 10, color: GoColors.muted),
                   ),
                 ],
               ),
@@ -430,7 +441,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                       ),
                       minLeadingWidth: 20,
                       title: Text(
-                        session.title,
+                        sessionTitle(context, session),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontSize: 13),
@@ -451,6 +462,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                               _closeDrawer();
                               unawaited(c.selectSession(session.id));
                             }
+                          : null,
+                      onLongPress: c.connected && !c.busy
+                          ? () => _sessionActions(session)
                           : null,
                     ),
                   );
@@ -476,88 +490,62 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     ],
   );
 
-  Widget _welcome() => Center(
-    child: SingleChildScrollView(
-      padding: const EdgeInsets.all(28),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 530),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _logo(c.needsLocalSetup && !c.connected ? 44 : 64),
-            SizedBox(height: c.needsLocalSetup && !c.connected ? 12 : 28),
-            if (!c.needsLocalSetup || c.connected) ...[
-              Text(
-                tr(context, 'Good ideas don’t\nwait for a desk.'),
-                style: const TextStyle(
-                  fontSize: 36,
-                  fontWeight: FontWeight.w500,
-                  height: 1.15,
-                  letterSpacing: -1.4,
+  Widget _welcome() {
+    // Until the first session exists, the welcome page is the 3-step guide.
+    final guide = !c.connected || c.sessions.isEmpty;
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(28),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 530),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (guide) ...[
+                OnboardingSteps(
+                  controller: c,
+                  onCreated: () => composerFocus.requestFocus(),
                 ),
-              ),
-              const SizedBox(height: 18),
-              Text(
-                tr(
-                  context,
-                  'A quiet space to build with Claude Code.\nConnect your runtime, open a workspace, and pick up where you left off.',
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    onPressed: _settings,
+                    icon: const Icon(Icons.tune, size: 18),
+                    label: Text(tr(context, 'Set up connection')),
+                  ),
                 ),
-                style: const TextStyle(
-                  fontSize: 15,
-                  color: GoColors.muted,
-                  height: 1.7,
+              ] else ...[
+                Align(alignment: Alignment.centerLeft, child: _logo(48)),
+                const SizedBox(height: 20),
+                Text(
+                  tr(context, 'Ready. Create a new session.'),
+                  style: const TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.w500,
+                  ),
                 ),
-              ),
-            ],
-            if (!c.connected && c.needsLocalSetup) ...[
-              const SizedBox(height: 12),
-              RuntimeSetupCard(controller: c, onModelSettings: _settings),
-            ],
-            const SizedBox(height: 28),
-            FilledButton.icon(
-              onPressed: c.connected ? _create : _settings,
-              icon: Icon(c.connected ? Icons.add : Icons.tune, size: 18),
-              label: Text(
-                c.connected
-                    ? tr(context, 'Create a session')
-                    : tr(context, 'Set up connection'),
-              ),
-            ),
-            const SizedBox(height: 36),
-            Wrap(
-              spacing: 18,
-              runSpacing: 12,
-              children: [
-                _Feature(
-                  icon: Icons.chat_bubble_outline,
-                  label: tr(context, 'Desktop workspace'),
+                const SizedBox(height: 8),
+                Text(
+                  c.profile.model,
+                  style: const TextStyle(fontSize: 12, color: GoColors.muted),
                 ),
-                _Feature(
-                  icon: Icons.terminal,
-                  label: tr(context, 'Real CLI terminal'),
-                ),
-                _Feature(
-                  icon: Icons.phone_android,
-                  label: tr(context, 'Native phone tools'),
+                const SizedBox(height: 24),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: FilledButton.icon(
+                    onPressed: c.busy ? null : _create,
+                    icon: const Icon(Icons.add, size: 18),
+                    label: Text(tr(context, 'Create a session')),
+                  ),
                 ),
               ],
-            ),
-            const SizedBox(height: 32),
-            Text(
-              c.connected
-                  ? tr(context, 'Bridge ready · no session selected')
-                  : tr(
-                      context,
-                      'Not connected · connect to load your workspace',
-                    ),
-              style: const TextStyle(fontSize: 11, color: GoColors.muted),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
-    ),
-  );
+    );
+  }
 
   Widget _offlineTerminal() => Center(
     child: Column(
@@ -762,11 +750,21 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  Text(
-                    c.executionStatus == 'running'
-                        ? tr(context, 'Claude is working · interrupt any time')
-                        : tr(context, 'Tool permissions stay in your hands'),
-                    style: const TextStyle(fontSize: 10, color: GoColors.muted),
+                  Flexible(
+                    child: Text(
+                      c.executionStatus == 'running'
+                          ? tr(
+                              context,
+                              'Claude is working · interrupt any time',
+                            )
+                          : tr(context, 'Tool permissions stay in your hands'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 10,
+                        color: GoColors.muted,
+                      ),
+                    ),
                   ),
                   if (c.timeline?.costUsd != null)
                     Text(
@@ -821,11 +819,92 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     final result =
         await showDialog<({String title, String cwd, SessionMode mode})>(
           context: context,
-          builder: (_) => _CreateSessionDialog(cwd: c.profile.cwd),
+          builder: (_) => _CreateSessionDialog(
+            cwd: c.profile.cwd,
+            mode: c.profile.defaultMode,
+          ),
         );
     if (result != null) {
       await c.createSession(result.title, result.cwd, result.mode);
+      await c.setDefaultMode(result.mode);
     }
+  }
+
+  /// Long-press menu of a session: rename or delete (3.4).
+  Future<void> _sessionActions(GoSession session) async {
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              title: Text(
+                sessionTitle(context, session),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+            ),
+            ListTile(
+              key: const ValueKey('session-rename'),
+              leading: const Icon(Icons.edit_outlined),
+              title: Text(tr(context, 'Rename')),
+              onTap: () => Navigator.pop(context, 'rename'),
+            ),
+            ListTile(
+              key: const ValueKey('session-delete'),
+              leading: Icon(
+                Icons.delete_outline,
+                color: Theme.of(context).colorScheme.error,
+              ),
+              title: Text(tr(context, 'Delete')),
+              onTap: () => Navigator.pop(context, 'delete'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || action == null) return;
+    if (action == 'rename') {
+      final title = await showDialog<String>(
+        context: context,
+        builder: (_) => _RenameSessionDialog(
+          initial: session.hasTitle ? session.title : '',
+        ),
+      );
+      if (title != null && title.trim().isNotEmpty) {
+        await c.renameSession(session.id, title);
+      }
+      return;
+    }
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(tr(context, 'Delete this session?')),
+        content: Text(
+          tr(
+            context,
+            'Its conversation history is removed from this device. This cannot be undone.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(tr(context, 'Cancel')),
+          ),
+          FilledButton(
+            key: const ValueKey('confirm-delete-session'),
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.error,
+            ),
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(tr(context, 'Delete')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) await c.deleteSession(session.id);
   }
 
   @override
@@ -841,24 +920,49 @@ class _SendIntent extends Intent {
   const _SendIntent();
 }
 
-class _Feature extends StatelessWidget {
-  const _Feature({required this.icon, required this.label});
-  final IconData icon;
-  final String label;
+class _RenameSessionDialog extends StatefulWidget {
+  const _RenameSessionDialog({required this.initial});
+  final String initial;
   @override
-  Widget build(BuildContext context) => Row(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      Icon(icon, size: 15, color: GoColors.amber),
-      const SizedBox(width: 7),
-      Text(label, style: const TextStyle(fontSize: 11, color: GoColors.muted)),
+  State<_RenameSessionDialog> createState() => _RenameSessionDialogState();
+}
+
+class _RenameSessionDialogState extends State<_RenameSessionDialog> {
+  late final title = TextEditingController(text: widget.initial);
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(tr(context, 'Rename session')),
+    content: TextField(
+      key: const ValueKey('rename-session-field'),
+      controller: title,
+      autofocus: true,
+      maxLength: 200,
+      decoration: InputDecoration(labelText: tr(context, 'Session name')),
+      onSubmitted: (value) => Navigator.pop(context, value.trim()),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: Text(tr(context, 'Cancel')),
+      ),
+      FilledButton(
+        key: const ValueKey('confirm-rename-session'),
+        onPressed: () => Navigator.pop(context, title.text.trim()),
+        child: Text(tr(context, 'Save')),
+      ),
     ],
   );
+  @override
+  void dispose() {
+    title.dispose();
+    super.dispose();
+  }
 }
 
 class _CreateSessionDialog extends StatefulWidget {
-  const _CreateSessionDialog({required this.cwd});
+  const _CreateSessionDialog({required this.cwd, required this.mode});
   final String cwd;
+  final SessionMode mode;
   @override
   State<_CreateSessionDialog> createState() => _CreateSessionDialogState();
 }
@@ -867,7 +971,7 @@ class _CreateSessionDialogState extends State<_CreateSessionDialog> {
   final title = TextEditingController();
   late final TextEditingController cwd;
   final form = GlobalKey<FormState>();
-  SessionMode mode = SessionMode.desktop;
+  late SessionMode mode = widget.mode;
   @override
   void initState() {
     super.initState();
@@ -890,8 +994,8 @@ class _CreateSessionDialogState extends State<_CreateSessionDialog> {
                 controller: title,
                 autofocus: true,
                 decoration: InputDecoration(
-                  labelText: tr(context, 'Session name'),
-                  hintText: tr(context, 'A new idea'),
+                  labelText: tr(context, 'Session name (optional)'),
+                  hintText: tr(context, 'Titled from your first message'),
                 ),
               ),
               const SizedBox(height: 16),
@@ -927,7 +1031,7 @@ class _CreateSessionDialogState extends State<_CreateSessionDialog> {
               Text(
                 tr(
                   context,
-                  'Both interfaces share the same Claude session. Only one executor is active at a time.',
+                  'You can switch between the graphical interface and CLI at any time; the conversation is shared.',
                 ),
                 style: const TextStyle(
                   fontSize: 12,

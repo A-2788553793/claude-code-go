@@ -11,6 +11,51 @@ String prettyJson(Object? value) =>
 
 enum SessionMode { desktop, cli }
 
+/// Must match DEFAULT_MODEL in packages/bridge/src/types.ts.
+const defaultModel = 'claude-sonnet-5-5';
+const officialBaseUrl = 'https://api.anthropic.com';
+const officialOpenAiBaseUrl = 'https://api.openai.com';
+
+/// Upstream wire formats the Bridge can speak (see packages/bridge/src/config.ts).
+const apiProtocols = ['anthropic', 'openai-chat', 'openai-responses'];
+bool isOpenAiProtocol(String protocol) => protocol != 'anthropic';
+
+/// Relay documentation often gives `https://host/v1`; every protocol appends
+/// `/v1/...` itself, so the address is stored without a trailing `/v1` or `/`.
+String normalizeBaseUrl(String value) {
+  var url = value.trim();
+  for (var previous = ''; previous != url;) {
+    previous = url;
+    url = url
+        .replaceFirst(RegExp(r'/+$'), '')
+        .replaceFirst(RegExp(r'/v1$', caseSensitive: false), '');
+  }
+  return url;
+}
+
+/// Official endpoint used when the address field is left blank.
+String officialUrlFor(String protocol) =>
+    isOpenAiProtocol(protocol) ? officialOpenAiBaseUrl : officialBaseUrl;
+
+/// Normalized address, falling back to the official endpoint of [protocol].
+String effectiveBaseUrl(String baseUrl, String protocol) {
+  final base = normalizeBaseUrl(baseUrl);
+  return base.isEmpty ? officialUrlFor(protocol) : base;
+}
+
+/// The upstream URL the Bridge finally calls for [protocol], shown as a preview.
+String upstreamRequestUrl(String baseUrl, String protocol) {
+  final path = switch (protocol) {
+    'openai-chat' => '/v1/chat/completions',
+    'openai-responses' => '/v1/responses',
+    _ => '/v1/messages',
+  };
+  return '${effectiveBaseUrl(baseUrl, protocol)}$path';
+}
+
+/// Titles older Bridges or clients stored when the user left the name blank.
+const _placeholderTitles = {'', 'New session', 'Untitled session'};
+
 class GoSession {
   const GoSession({
     required this.id,
@@ -19,22 +64,38 @@ class GoSession {
     required this.mode,
     required this.status,
     this.claudeSessionId,
+    this.autoTitle = false,
     this.createdAt = '',
     this.updatedAt = '',
   });
   factory GoSession.fromJson(JsonMap json) => GoSession(
     id: json['id'] as String,
-    title: json['title'] as String? ?? 'Untitled session',
+    title: json['title'] as String? ?? '',
     cwd: json['cwd'] as String? ?? '',
     mode: json['mode'] == 'cli' ? SessionMode.cli : SessionMode.desktop,
     status: json['status'] as String? ?? 'idle',
     claudeSessionId: json['claudeSessionId'] as String?,
+    autoTitle: json['autoTitle'] == true,
     createdAt: json['createdAt'] as String? ?? '',
     updatedAt: json['updatedAt'] as String? ?? '',
   );
   final String id, title, cwd, status, createdAt, updatedAt;
   final SessionMode mode;
   final String? claudeSessionId;
+  final bool autoTitle;
+
+  /// False when the title is blank or a legacy hard-coded placeholder.
+  bool get hasTitle => !_placeholderTitles.contains(title.trim());
+
+  /// Local `MM-dd HH:mm` of [createdAt], or empty when it cannot be parsed.
+  String get createdLabel {
+    final time = DateTime.tryParse(createdAt)?.toLocal();
+    if (time == null) return '';
+    String two(int value) => value.toString().padLeft(2, '0');
+    return '${two(time.month)}-${two(time.day)} '
+        '${two(time.hour)}:${two(time.minute)}';
+  }
+
   GoSession withStatus(String value) => GoSession(
     id: id,
     title: title,
@@ -42,6 +103,7 @@ class GoSession {
     mode: mode,
     status: value,
     claudeSessionId: claudeSessionId,
+    autoTitle: autoTitle,
     createdAt: createdAt,
     updatedAt: updatedAt,
   );
@@ -114,10 +176,13 @@ class ConnectionProfile {
     this.name = 'Local workspace',
     this.bridgeUrl = 'http://127.0.0.1:8765',
     this.bridgeToken = '',
-    this.baseUrl = 'https://api.anthropic.com',
+    this.baseUrl = officialBaseUrl,
+    this.protocol = 'anthropic',
     this.authType = 'api-key',
     this.credential = '',
-    this.model = 'claude-sonnet-4-5',
+    this.model = defaultModel,
+    this.smallModel = '',
+    this.models = const [],
     this.cwd = '/workspace',
     this.claudeExecutable = '',
     this.permissionMode = 'default',
@@ -128,15 +193,18 @@ class ConnectionProfile {
     this.phoneToken = '',
     this.managedRuntime = false,
     this.autoStartRuntime = false,
+    this.defaultMode = SessionMode.desktop,
   });
   final String id,
       name,
       bridgeUrl,
       bridgeToken,
       baseUrl,
+      protocol,
       authType,
       credential,
       model,
+      smallModel,
       cwd,
       claudeExecutable,
       permissionMode,
@@ -145,7 +213,17 @@ class ConnectionProfile {
       nodePath,
       prootPath,
       phoneToken;
+
+  /// Models the user picked from the provider list; offered as suggestions.
+  final List<String> models;
   final bool managedRuntime, autoStartRuntime;
+
+  /// Interface preselected for new sessions (chosen during onboarding).
+  final SessionMode defaultMode;
+
+  /// OpenAI-compatible upstreams only accept Bearer credentials.
+  String get effectiveAuthType =>
+      isOpenAiProtocol(protocol) ? 'bearer' : authType;
 
   factory ConnectionProfile.fromJson(
     JsonMap json, {
@@ -158,9 +236,17 @@ class ConnectionProfile {
     bridgeUrl: json['bridgeUrl'] as String? ?? 'http://127.0.0.1:8765',
     bridgeToken: bridgeToken,
     baseUrl: json['baseUrl'] as String? ?? '',
-    authType: json['authType'] as String? ?? 'api-key',
+    protocol: apiProtocols.contains(json['protocol'])
+        ? json['protocol'] as String
+        : 'anthropic',
+    authType: json['authType'] == 'bearer' ? 'bearer' : 'api-key',
     credential: credential,
-    model: json['model'] as String? ?? '',
+    model: json['model'] as String? ?? defaultModel,
+    smallModel: json['smallModel'] as String? ?? '',
+    models: [
+      for (final value in json['models'] as List? ?? const [])
+        if (value is String && value.isNotEmpty) value,
+    ],
     cwd: json['cwd'] as String? ?? '/workspace',
     claudeExecutable: json['claudeExecutable'] as String? ?? '',
     permissionMode: json['permissionMode'] as String? ?? 'default',
@@ -171,6 +257,9 @@ class ConnectionProfile {
     phoneToken: phoneToken,
     managedRuntime: json['managedRuntime'] == true,
     autoStartRuntime: json['autoStartRuntime'] == true,
+    defaultMode: json['defaultMode'] == 'cli'
+        ? SessionMode.cli
+        : SessionMode.desktop,
   );
 
   /// Only public preferences; credentials belong in the platform keystore.
@@ -179,8 +268,11 @@ class ConnectionProfile {
     'name': name,
     'bridgeUrl': bridgeUrl,
     'baseUrl': baseUrl,
+    'protocol': protocol,
     'authType': authType,
     'model': model,
+    'smallModel': smallModel,
+    'models': models,
     'cwd': cwd,
     'claudeExecutable': claudeExecutable,
     'permissionMode': permissionMode,
@@ -190,30 +282,49 @@ class ConnectionProfile {
     'prootPath': prootPath,
     'managedRuntime': managedRuntime,
     'autoStartRuntime': autoStartRuntime,
+    'defaultMode': defaultMode.name,
   };
   ConnectionProfile copyWith({
     String? bridgeUrl,
     String? bridgeToken,
     String? phoneToken,
+    String? credential,
+    String? baseUrl,
+    String? protocol,
+    String? authType,
+    String? model,
+    String? smallModel,
+    List<String>? models,
     bool? managedRuntime,
     bool? autoStartRuntime,
+    SessionMode? defaultMode,
   }) => ConnectionProfile.fromJson(
     {
       ...toPublicJson(),
       'bridgeUrl': ?bridgeUrl,
+      'baseUrl': ?baseUrl,
+      'protocol': ?protocol,
+      'authType': ?authType,
+      'model': ?model,
+      'smallModel': ?smallModel,
+      'models': ?models,
       'managedRuntime': ?managedRuntime,
       'autoStartRuntime': ?autoStartRuntime,
+      'defaultMode': ?defaultMode?.name,
     },
     bridgeToken: bridgeToken ?? this.bridgeToken,
-    credential: credential,
+    credential: credential ?? this.credential,
     phoneToken: phoneToken ?? this.phoneToken,
   );
 
+  /// Body of PUT /v1/config (see packages/bridge/src/config.ts).
   JsonMap bridgeConfig() => {
-    'baseUrl': baseUrl.isEmpty ? 'https://api.anthropic.com' : baseUrl,
-    'authType': authType,
-    'credential': credential,
+    'baseUrl': effectiveBaseUrl(baseUrl, protocol),
+    'protocol': protocol,
+    'authType': effectiveAuthType,
+    'credential': credential.trim(),
     'model': model,
+    if (smallModel.trim().isNotEmpty) 'smallModel': smallModel.trim(),
     'permissionMode': permissionMode,
     if (claudeExecutable.isNotEmpty) 'claudeExecutable': claudeExecutable,
   };

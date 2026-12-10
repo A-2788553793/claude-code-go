@@ -4,9 +4,11 @@ import 'dart:convert';
 // Flutter 3.35 compatibility: retain the pre-extraction Material entrypoint.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:xterm/xterm.dart';
 
 import '../bridge_client.dart';
+import '../bridge_errors.dart';
 import '../localization.dart';
 import '../models.dart';
 import '../theme.dart';
@@ -31,7 +33,7 @@ class _TerminalPaneState extends State<TerminalPane> {
   Timer? retry;
   int generation = 0, attempts = 0, cols = 80, rows = 24;
   bool connected = false, exited = false, ctrl = false;
-  String status = 'Connecting to PTY…';
+  String status = 'Starting terminal…';
   Map<String, Object?> statusParams = const {};
   bool rawStatus = false;
   @override
@@ -78,8 +80,8 @@ class _TerminalPaneState extends State<TerminalPane> {
         rawStatus = false;
         statusParams = const {};
         status = attempts == 0
-            ? 'Connecting to PTY…'
-            : 'Reconnecting to existing PTY…';
+            ? 'Starting terminal…'
+            : 'Reconnecting to the terminal…';
       });
     }
     try {
@@ -107,12 +109,19 @@ class _TerminalPaneState extends State<TerminalPane> {
             }
             if (event['type'] == 'error') {
               setState(() {
+                final error = objectMap(event['error']);
+                final code = error['code'] as String?;
                 final message =
-                    objectMap(event['error'])['message'] as String? ??
-                    event['message'] as String?;
-                rawStatus = message != null;
+                    error['message'] as String? ?? event['message'] as String?;
                 statusParams = const {};
-                status = message ?? 'PTY error';
+                if (code != null && bridgeErrorTemplates.containsKey(code)) {
+                  // Known Bridge codes have localized text.
+                  rawStatus = false;
+                  status = bridgeErrorTemplates[code]!;
+                } else {
+                  rawStatus = message != null;
+                  status = message ?? 'Terminal error';
+                }
               });
             }
           } catch (_) {
@@ -135,7 +144,7 @@ class _TerminalPaneState extends State<TerminalPane> {
         connected = true;
         attempts = 0;
         rawStatus = false;
-        status = 'Live PTY · {cols}×{rows}';
+        status = 'Terminal · {cols}×{rows}';
         statusParams = {'cols': cols, 'rows': rows};
       });
       next.send({'type': 'resize', 'cols': cols, 'rows': rows});
@@ -155,7 +164,7 @@ class _TerminalPaneState extends State<TerminalPane> {
       connected = false;
       rawStatus = false;
       statusParams = const {};
-      status = 'PTY disconnected · input paused';
+      status = 'Terminal disconnected · input paused';
     });
     final seconds = [1, 2, 4, 8, 16][attempts.clamp(0, 4)];
     attempts++;
@@ -164,6 +173,26 @@ class _TerminalPaneState extends State<TerminalPane> {
       await socket?.close();
       if (mounted && current == generation) await _connect();
     });
+  }
+
+  /// Pastes clipboard text (bracketed when the CLI enabled it).
+  Future<void> _paste() async {
+    ClipboardData? data;
+    try {
+      data = await Clipboard.getData(Clipboard.kTextPlain);
+    } catch (_) {
+      data = null;
+    }
+    final text = data?.text ?? '';
+    if (!mounted) return;
+    if (text.isEmpty) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(content: Text(tr(context, 'The clipboard has no text'))),
+      );
+      return;
+    }
+    terminal.paste(text);
+    focus.requestFocus();
   }
 
   void _send(String data) {
@@ -238,12 +267,22 @@ class _TerminalPaneState extends State<TerminalPane> {
               const SizedBox(width: 6),
               _key('Ctrl+C', '\x03'),
               _key('Esc', '\x1b'),
+              _key('/', '/'),
               _key('Tab', '\t'),
+              // Shift+Tab cycles Claude Code permission modes.
+              _key('Shift+Tab', '\x1b[Z'),
+              _key('Ctrl+R', '\x12'),
               _key('↑', '\x1b[A'),
               _key('↓', '\x1b[B'),
               _key('←', '\x1b[D'),
               _key('→', '\x1b[C'),
               _key('Enter', '\r'),
+              IconButton(
+                key: const ValueKey('terminal-paste'),
+                tooltip: tr(context, 'Paste'),
+                onPressed: connected ? _paste : null,
+                icon: const Icon(Icons.content_paste),
+              ),
               IconButton(
                 tooltip: tr(context, 'Show keyboard'),
                 onPressed: focus.requestFocus,

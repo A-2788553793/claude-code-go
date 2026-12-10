@@ -11,6 +11,38 @@ abstract interface class ProfileStore {
   Future<void> save(List<ConnectionProfile> profiles, String selectedId);
 }
 
+typedef RuntimeTokens = ({String bridge, String phone});
+
+/// The token pair of the built-in runtime: taken from the selected managed
+/// profile, else the first managed profile that has one.
+RuntimeTokens installTokens(
+  List<ConnectionProfile> profiles, [
+  String? selectedId,
+]) {
+  final managed = [
+    for (final p in profiles)
+      if (p.managedRuntime && p.bridgeToken.isNotEmpty) p,
+  ];
+  if (managed.isEmpty) return (bridge: '', phone: '');
+  final source = managed.firstWhere(
+    (p) => p.id == selectedId,
+    orElse: () => managed.first,
+  );
+  return (bridge: source.bridgeToken, phone: source.phoneToken);
+}
+
+/// Gives every managed profile the install-wide [tokens]; others keep theirs.
+List<ConnectionProfile> withInstallTokens(
+  List<ConnectionProfile> profiles,
+  RuntimeTokens tokens,
+) => [
+  for (final p in profiles)
+    if (p.managedRuntime && tokens.bridge.isNotEmpty)
+      p.copyWith(bridgeToken: tokens.bridge, phoneToken: tokens.phone)
+    else
+      p,
+];
+
 class DeviceProfileStore implements ProfileStore {
   DeviceProfileStore({FlutterSecureStorage? secure})
     : _secure =
@@ -19,6 +51,12 @@ class DeviceProfileStore implements ProfileStore {
             aOptions: AndroidOptions(encryptedSharedPreferences: true),
           );
   final FlutterSecureStorage _secure;
+
+  /// Secure keys of the single built-in runtime's tokens. There is one
+  /// runtime per installation, so every managed profile shares them (2.7).
+  static const installBridgeKey = 'runtime.bridge',
+      installPhoneKey = 'runtime.phone';
+
   @override
   Future<List<ConnectionProfile>> load() async {
     final prefs = await SharedPreferences.getInstance();
@@ -37,7 +75,20 @@ class DeviceProfileStore implements ProfileStore {
         ),
       );
     }
-    return profiles;
+    var tokens = (
+      bridge: await _secure.read(key: installBridgeKey) ?? '',
+      phone: await _secure.read(key: installPhoneKey) ?? '',
+    );
+    if (tokens.bridge.isEmpty) {
+      // Migration from per-profile tokens: keep the pair the runtime most
+      // likely runs with (the selected managed profile first).
+      tokens = installTokens(profiles, prefs.getString('profile.selected.v1'));
+      if (tokens.bridge.isNotEmpty) {
+        await _secure.write(key: installBridgeKey, value: tokens.bridge);
+        await _secure.write(key: installPhoneKey, value: tokens.phone);
+      }
+    }
+    return withInstallTokens(profiles, tokens);
   }
 
   @override
@@ -52,14 +103,25 @@ class DeviceProfileStore implements ProfileStore {
         : (jsonDecode(old) as List)
               .map((value) => objectMap(value)['id'] as String)
               .toList();
+    final tokens = installTokens(profiles, selectedId);
+    if (tokens.bridge.isNotEmpty) {
+      await _secure.write(key: installBridgeKey, value: tokens.bridge);
+      await _secure.write(key: installPhoneKey, value: tokens.phone);
+    }
     for (final profile in profiles) {
-      await _secure.write(
-        key: '${profile.id}.bridge',
-        value: profile.bridgeToken,
-      );
       await _secure.write(
         key: '${profile.id}.relay',
         value: profile.credential,
+      );
+      if (profile.managedRuntime) {
+        // Managed profiles read the install-wide pair instead.
+        await _secure.delete(key: '${profile.id}.bridge');
+        await _secure.delete(key: '${profile.id}.phone');
+        continue;
+      }
+      await _secure.write(
+        key: '${profile.id}.bridge',
+        value: profile.bridgeToken,
       );
       await _secure.write(
         key: '${profile.id}.phone',

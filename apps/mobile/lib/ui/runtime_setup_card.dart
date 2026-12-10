@@ -7,15 +7,9 @@ import '../workspace_controller.dart';
 
 /// One action installs the offline APK payload and starts the authenticated bridge.
 class RuntimeSetupCard extends StatelessWidget {
-  const RuntimeSetupCard({
-    super.key,
-    required this.controller,
-    this.onInstall,
-    this.onModelSettings,
-  });
+  const RuntimeSetupCard({super.key, required this.controller, this.onInstall});
   final WorkspaceController controller;
   final Future<void> Function()? onInstall;
-  final VoidCallback? onModelSettings;
 
   String _size(int bytes) =>
       '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MiB';
@@ -152,11 +146,6 @@ class RuntimeSetupCard extends StatelessWidget {
                             : 'Cancel installation',
                       ),
                     ),
-                  ),
-                if (onModelSettings != null)
-                  TextButton(
-                    onPressed: onModelSettings,
-                    child: Text(tr(context, 'Model settings')),
                   ),
               ],
             ),

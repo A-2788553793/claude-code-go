@@ -16,7 +16,9 @@ void main() {
     (tester) async {
       final native = ManagedNative();
       final c = WorkspaceController(
-        store: MemoryProfileStore([const ConnectionProfile(id: 'p')]),
+        store: MemoryProfileStore([
+          const ConnectionProfile(id: 'p', credential: 'fixture-key'),
+        ]),
         native: native,
         languageStore: MemoryLanguageStore('en'),
       );
@@ -34,7 +36,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Save'));
+      await tester.tap(find.byKey(const ValueKey('save-settings')));
       await tester.pumpAndSettle();
       expect(c.profile.bridgeToken, 'installed-bridge');
       expect(c.profile.phoneToken, 'installed-phone');
