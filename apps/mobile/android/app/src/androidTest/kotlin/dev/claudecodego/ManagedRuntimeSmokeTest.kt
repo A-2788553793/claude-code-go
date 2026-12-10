@@ -94,6 +94,13 @@ class ManagedRuntimeSmokeTest {
                 val config = RuntimeConfig.managed(installer, File(context.applicationInfo.nativeLibraryDir), bridgeToken, bridgePort)
                 assertTrue(config.prootPath!!.startsWith(context.applicationInfo.nativeLibraryDir))
                 assertEquals(File(context.applicationInfo.nativeLibraryDir, "libccg_loader.so").path, config.loaderPath)
+                // Fail fast on actual guest filesystem operations before starting Bridge or Claude.
+                val renameOutput = runProcess(config.builder(context.cacheDir.path, arguments = listOf(
+                    "/opt/claude-code-go/rename-smoke.mjs", "/workspace"
+                )), 30)
+                val renameReport = JSONObject(renameOutput.trim())
+                assertTrue("Guest rename acceptance failed: $renameOutput", renameReport.getBoolean("ok"))
+                assertEquals("Guest rename cases are missing", 7, renameReport.getJSONArray("cases").length())
                 scenario.onActivity { activity ->
                     RuntimeService.launch(activity, config, true, phoneToken, rpcPort)
                     assertEquals("starting", RuntimeService.launch(activity, config, true, phoneToken, rpcPort)["state"])

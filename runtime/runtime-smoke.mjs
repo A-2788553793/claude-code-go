@@ -7,7 +7,9 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomBytes} from 'node:crypto';
 import {startFixture,verifyBundledSdk} from './sdk-fixture.mjs';
+import {verifyRenames} from './rename-smoke.mjs';
 
+const renameAcceptance = verifyRenames();
 const root = process.env.CCG_SMOKE_ROOT ?? '';
 const project = root + '/opt/claude-code-go';
 const claude = root + '/opt/claude/bin/claude';
@@ -57,7 +59,7 @@ try {
   const sdk = await verifyBundledSdk({baseUrl:'http://127.0.0.1:'+port,token,state,fixture}).catch(error => {
     throw new Error(error.message + '\nFILESYSTEM_COMPATIBILITY: ' + JSON.stringify(filesystemCompatibility) + '\nBRIDGE_STDERR: ' + stderr, {cause:error});
   });
-  console.log(JSON.stringify({ok:true,node:process.version,claude:'2.1.337',pty:true,bridgeHealth:true,authenticated:true,filesystemCompatibility,...sdk}));
+  console.log(JSON.stringify({ok:true,node:process.version,claude:'2.1.337',pty:true,bridgeHealth:true,authenticated:true,renameCases:renameAcceptance.cases,filesystemCompatibility,...sdk}));
 } finally {
   server.kill('SIGTERM');
   await Promise.race([new Promise(resolve=>server.once('exit',resolve)),new Promise(resolve=>setTimeout(resolve,3000))]);

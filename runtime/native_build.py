@@ -40,6 +40,28 @@ def patch_proot_termination(proot):
     source_path.write_text(source.replace(anchor, patched, 1))
 
 
+def patch_proot_rename_enosys(proot):
+    """Reuse the existing renameat fallback when a kernel returns ENOSYS directly."""
+    source_path = proot / "src/syscall/exit.c"
+    source = source_path.read_text()
+    anchor = "\tcase PR_rename:\n\tcase PR_renameat: {\n"
+    fallback = (
+        "\t\t/* Some Android policies return ENOSYS without delivering SIGSYS.\n"
+        "\t\t * Retry only legacy rename via the existing renameat translation.\n"
+        "\t\t * The helper restores guest paths; do not replay translated paths. */\n"
+        "\t\tif (syscall_number == PR_rename && (int) syscall_result == -ENOSYS) {\n"
+        "\t\t\tfix_and_restart_enosys_syscall(tracee);\n"
+        "\t\t\treturn;\n"
+        "\t\t}\n"
+    )
+    patched = anchor + fallback
+    if source.count(patched) == 1 and source.count(anchor) == 1:
+        return
+    if source.count(anchor) != 1 or fallback in source:
+        raise RuntimeError("PROOT_RENAME_PATCH_FAILED: expected one rename exit handler")
+    source_path.write_text(source.replace(anchor, patched, 1))
+
+
 def build_native(args, cache, work):
     abi = LOCK["abis"][args.abi]
     ndk = pathlib.Path(args.ndk or os.environ.get("ANDROID_NDK_HOME", ""))
@@ -63,6 +85,7 @@ def build_native(args, cache, work):
         extract(fetch(LOCK[name], cache, args.offline), path, strip=1)
     patch_android_ashmem_string_header(proot)
     patch_proot_termination(proot)
+    patch_proot_rename_enosys(proot)
     # Fixed ABI capabilities, never configure by executing target programs.
     shutil.copy2(ROOT / "runtime/talloc-android-replace.h", prefix / "include/replace.h")
     shutil.copy2(talloc / "talloc.h", prefix / "include/talloc.h")

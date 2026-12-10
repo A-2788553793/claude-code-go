@@ -21,6 +21,7 @@ jobs:
       - run: pnpm typecheck && pnpm build && pnpm test
       - run: python3 scripts/test-package-source.py
       - run: python3 scripts/runtime-test.py
+      - run: node runtime/rename-smoke.mjs
   android:
     name: Android (${{ matrix.abi }})
     runs-on: ubuntu-24.04

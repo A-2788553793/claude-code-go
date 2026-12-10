@@ -2,7 +2,7 @@ from __future__ import annotations
 import hashlib, io, json, os, pathlib, struct, sys, tarfile, tempfile, unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from buildlib import LOCK, check_digest, elf, extract, member_path, pack
-from native_build import patch_android_ashmem_string_header, patch_proot_termination, verify_android_interpreter
+from native_build import patch_android_ashmem_string_header, patch_proot_termination, patch_proot_rename_enosys, verify_android_interpreter
 
 class BuildTests(unittest.TestCase):
     def test_lock_pins_supported_architectures(self):
@@ -66,6 +66,34 @@ class BuildTests(unittest.TestCase):
             source.write_text("case SIGQUIT:\ncase SIGILL:\n")
             with self.assertRaisesRegex(RuntimeError, "PROOT_TERMINATION_PATCH_FAILED"):
                 patch_proot_termination(proot)
+
+    def test_proot_rename_enosys_fallback_is_idempotent_and_narrow(self):
+        with tempfile.TemporaryDirectory() as directory:
+            proot = pathlib.Path(directory)
+            source = proot / "src/syscall/exit.c"
+            source.parent.mkdir(parents=True)
+            original = "\tcase PR_rename:\n\tcase PR_renameat: {\n\t\t/* existing handler */\n\t}\n"
+            source.write_text(original)
+            patch_proot_rename_enosys(proot)
+            patched = source.read_text()
+            self.assertIn("syscall_number == PR_rename && (int) syscall_result == -ENOSYS", patched)
+            self.assertIn("fix_and_restart_enosys_syscall(tracee);\n\t\t\treturn;", patched)
+            self.assertIn("/* existing handler */", patched)
+            patch_proot_rename_enosys(proot)
+            self.assertEqual(source.read_text(), patched)
+            native = (pathlib.Path(__file__).resolve().parents[1] / "native_build.py").read_text()
+            self.assertIn("    patch_proot_rename_enosys(proot)\n", native)
+
+    def test_proot_rename_patch_rejects_missing_or_duplicate_handlers(self):
+        for original in ("unexpected source", "\tcase PR_rename:\n\tcase PR_renameat: {\n" * 2):
+            with self.subTest(original=original), tempfile.TemporaryDirectory() as directory:
+                proot = pathlib.Path(directory)
+                source = proot / "src/syscall/exit.c"
+                source.parent.mkdir(parents=True)
+                source.write_text(original)
+                with self.assertRaisesRegex(RuntimeError, "PROOT_RENAME_PATCH_FAILED"):
+                    patch_proot_rename_enosys(proot)
+                self.assertEqual(source.read_text(), original)
 
     def test_checksum_rejects_changed_bytes(self):
         with tempfile.TemporaryDirectory() as directory:

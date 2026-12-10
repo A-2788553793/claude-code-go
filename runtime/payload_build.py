@@ -120,12 +120,12 @@ def source_notices(args, root, cache):
         shutil.copy2(archive, source / (key + (".zip" if key == "proot" else ".tar.gz")))
     (source / "runtime/lock").mkdir(parents=True)
     (source / "scripts").mkdir()
-    for name in ("native_build.py", "payload_build.py", "talloc-android-replace.h", "buildlib.py", "NOTICE.md", "README.md", "runtime-smoke.mjs", "sdk-fixture.mjs"):
+    for name in ("native_build.py", "payload_build.py", "talloc-android-replace.h", "buildlib.py", "NOTICE.md", "README.md", "runtime-smoke.mjs", "sdk-fixture.mjs", "rename-smoke.mjs"):
         shutil.copy2(ROOT / "runtime" / name, source / "runtime" / name)
     shutil.copy2(ROOT / "runtime/lock/sources.json", source / "runtime/lock/sources.json")
     shutil.copy2(ROOT / "scripts/runtime-build.py", source / "scripts/runtime-build.py")
     shutil.copy2(ROOT / "runtime/NOTICE.md", doc / "NOTICE.md")
-    for name in ("runtime-smoke.mjs", "sdk-fixture.mjs"):
+    for name in ("runtime-smoke.mjs", "sdk-fixture.mjs", "rename-smoke.mjs"):
         shutil.copy2(ROOT / "runtime" / name, root / "opt/claude-code-go" / name)
 
 
