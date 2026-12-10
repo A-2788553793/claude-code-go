@@ -1,4 +1,5 @@
-import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync, chmodSync } from 'node:fs';
+import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync, openSync, closeSync, fsyncSync, unlinkSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
@@ -37,10 +38,22 @@ export class ConfigManager {
     const {credential, ...supplied} = configInputSchema.parse(input);
     const settings = this.withDefaultExecutable(supplied);
     this.redactor.add(credential);
-    mkdirSync(this.stateDir, {recursive: true, mode: 0o700});
-    const temp = this.path + '.tmp';
-    writeFileSync(temp, JSON.stringify(settings) + '\n', {mode: 0o600});
-    chmodSync(temp, 0o600); renameSync(temp, this.path);
+    // Exclusive creation sets private permissions without the legacy path-based
+    // chmod syscall. It also avoids reusing a stale or symlinked temporary file.
+    const temp = this.path + '.' + randomUUID() + '.tmp';
+    let created = false;
+    try {
+      mkdirSync(this.stateDir, {recursive: true, mode: 0o700});
+      const fd = openSync(temp, 'wx', 0o600); created = true;
+      try {writeFileSync(fd, JSON.stringify(settings) + '\n'); fsyncSync(fd);}
+      finally {closeSync(fd);}
+      renameSync(temp, this.path); created = false;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      const diagnostic = typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,39}$/.test(code) ? code : 'UNKNOWN';
+      // Only expose the errno: filesystem paths and submitted credentials are private.
+      throw new BridgeError('CONFIG_WRITE_FAILED', 'Bridge profile could not be saved (' + diagnostic + ')', 500);
+    } finally {if (created) {try {unlinkSync(temp);} catch { /* keep the original error */ }}}
     this.profile = settings; this.credential = credential;
     return this.publicProfile();
   }

@@ -1,6 +1,6 @@
 import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp, mkdir, writeFile, readFile, symlink, rm, appendFile} from 'node:fs/promises';
+import {mkdtemp, mkdir, writeFile, readFile, symlink, rm, appendFile, stat, readdir, chmod} from 'node:fs/promises';
 import {join, resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {setImmediate as tick} from 'node:timers/promises';
@@ -46,7 +46,8 @@ async function fixture(t: TestContext, extra: Partial<BridgeOptions> = {}) {
   t.after(async () => {await bridge.app.close(); assert.ok(dir.startsWith(resolve('.test-state-'))); await rm(dir, {recursive: true, force: true});});
   const request = (method: 'GET'|'POST'|'PUT', url: string, payload?: object) => bridge.app.inject({method, url, headers, ...(payload ? {payload} : {})});
   const create = async (mode: 'desktop'|'cli' = 'desktop') => {const response = await request('POST', '/v1/sessions', {cwd, mode}); assert.equal(response.statusCode, 201, response.body); return response.json().id as string;};
-  await request('PUT', '/v1/config', profile);
+  const configured = await request('PUT', '/v1/config', profile);
+  assert.equal(configured.statusCode, 200, configured.body);
   return {...bridge, dir, cwd, queries, spawns, request, create};
 }
 
@@ -75,6 +76,40 @@ test('profile persists settings only and exactly one credential enters sanitized
   f.store.append(id, 'error', {message: 'super-secret-credential new-bearer phone-secret-fixture Bearer token-data', apiKey: 'arbitrary'});
   const events = JSON.stringify(f.store.replay(id));
   for (const secret of [profile.credential, 'new-bearer', 'phone-secret-fixture', 'token-data', 'arbitrary']) assert.ok(!events.includes(secret));
+});
+
+test('profile replacement is private, durable and ignores legacy temporary symlinks', async t => {
+  const f = await fixture(t);
+  const path = join(f.dir, 'state', 'profile.json');
+  const untouched = join(f.cwd, 'untouched');
+  await writeFile(untouched, 'not configuration');
+  await symlink(untouched, path + '.tmp');
+  await chmod(path, 0o777);
+  assert.equal((await stat(path)).mode & 0o777, 0o777);
+  const response = await f.request('PUT', '/v1/config', {...profile, model: 'atomic-model'});
+  assert.equal(response.statusCode, 200, response.body);
+  assert.equal((await stat(path)).mode & 0o777, 0o600);
+  const saved = await readFile(path, 'utf8');
+  assert.equal(JSON.parse(saved).model, 'atomic-model');
+  assert.ok(!saved.includes(profile.credential));
+  assert.equal(await readFile(untouched, 'utf8'), 'not configuration');
+  assert.deepEqual((await readdir(join(f.dir, 'state'))).filter(name => name.startsWith('profile.json.')), ['profile.json.tmp']);
+});
+
+test('failed profile persistence preserves credentials and removes temporary files', async t => {
+  const f = await fixture(t);
+  const path = join(f.dir, 'state', 'profile.json');
+  const before = f.config.publicProfile();
+  await rm(path); await mkdir(path);
+  const response = await f.request('PUT', '/v1/config', {...profile, model: 'must-not-apply', credential: 'never-persist-this-credential'});
+  assert.equal(response.statusCode, 500, response.body);
+  assert.equal(response.json().error.code, 'CONFIG_WRITE_FAILED');
+  assert.match(response.json().error.message, /\(E[A-Z0-9_]+\)/);
+  assert.ok(!response.body.includes(f.dir));
+  assert.ok(!response.body.includes('never-persist-this-credential'));
+  assert.deepEqual(f.config.publicProfile(), before);
+  assert.equal(f.config.executionEnv().ANTHROPIC_API_KEY, profile.credential);
+  assert.deepEqual((await readdir(join(f.dir, 'state'))).filter(name => name.startsWith('profile.json.')), []);
 });
 
 test('managed native CLI default survives model updates and legacy profile reloads', async t => {
