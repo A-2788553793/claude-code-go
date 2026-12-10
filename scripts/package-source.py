@@ -19,7 +19,7 @@ GENERATED_PREFIXES = (
     ('apps', 'mobile', 'test', 'artifacts'),
     ('apps', 'mobile', 'android', 'app', 'src', 'main', 'assets', 'bootstrap'),
     ('apps', 'mobile', 'android', 'app', 'src', 'main', 'jniLibs'),
-    ('runtime', '.cache'), ('runtime', '.work'), ('runtime', 'out'),
+    ('runtime', '.cache'), ('runtime', 'cache'), ('runtime', '.work'), ('runtime', 'out'),
 )
 
 def generated(parts):

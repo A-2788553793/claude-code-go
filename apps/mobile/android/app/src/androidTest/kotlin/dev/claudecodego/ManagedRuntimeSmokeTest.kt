@@ -23,6 +23,19 @@ class ManagedRuntimeSmokeTest {
         while (SystemClock.elapsedRealtime() < deadline) { if (condition()) return; Thread.sleep(200) }
         fail(description + ": " + RuntimeService.status())
     }
+    private fun assertRpcRejectsWrongToken(port: Int) {
+        java.net.Socket().use { socket ->
+            socket.connect(java.net.InetSocketAddress("127.0.0.1", port), 1000)
+            socket.soTimeout = 3000
+            socket.getOutputStream().apply {
+                write(("POST /rpc HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer wrong-fixture-token\r\n" +
+                    "Content-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").toByteArray())
+                flush()
+            }
+            val response = socket.getInputStream().readBytes().toString(Charsets.UTF_8)
+            assertTrue("Phone RPC must authenticate requests: $response", response.startsWith("HTTP/1.1 401 "))
+        }
+    }
     private fun runProcess(builder: ProcessBuilder, timeoutSeconds: Long): String {
         val process = builder.start()
         val output = StringBuffer()
@@ -92,6 +105,7 @@ class ManagedRuntimeSmokeTest {
                 assertEquals(RuntimeService.status().toString(), true, RuntimeService.status()["healthy"])
                 assertTrue(RuntimeHealth.check(bridgePort, bridgeToken))
                 assertFalse("Health must authenticate the token", RuntimeHealth.check(bridgePort, "wrong-" + UUID.randomUUID()))
+                assertRpcRejectsWrongToken(rpcPort)
                 scenario.recreate()
                 assertTrue("Activity recreation must not stop Bridge", RuntimeHealth.check(bridgePort, bridgeToken))
                 // Exercise executable path from the same manifest/environment as SDK and PTY.
@@ -104,6 +118,9 @@ class ManagedRuntimeSmokeTest {
                         !RuntimeHealth.check(bridgePort, bridgeToken)
                 }
                 assertNull("Stopping the runtime must close its phone RPC listener", NativeHub.rpc)
+                // The same port must restart immediately, even after server-active-close HTTP traffic.
+                scenario.onActivity { NativeHub.startRpc(phoneToken, rpcPort) }
+                assertRpcRejectsWrongToken(rpcPort)
                 NativeHub.stopRpc()
                 val smokeScript = "/opt/claude-code-go/runtime-smoke.mjs"
                 assertTrue("Packaged runtime smoke script is absent", RuntimeArchive.guestFile(root.toPath(), smokeScript).toFile().isFile)

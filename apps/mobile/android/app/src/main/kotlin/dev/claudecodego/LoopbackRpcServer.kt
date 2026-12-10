@@ -17,7 +17,9 @@ class LoopbackRpcServer(private val token: String, val port: Int, val executor: 
     private val deadlines = java.util.concurrent.Executors.newSingleThreadScheduledExecutor()
     @Volatile private var closed = false
     fun start() {
-        server.reuseAddress = false
+        // Permit a stopped instance to restart after completed HTTP connections (TIME_WAIT).
+        // SO_REUSEADDR does not permit taking over another live listening socket.
+        server.reuseAddress = true
         server.bind(java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 12)
         Thread({
             while (!closed) {

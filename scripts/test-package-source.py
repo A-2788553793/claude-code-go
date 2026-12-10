@@ -74,6 +74,12 @@ class PackageSourceTests(unittest.TestCase):
             self.put(path)
         self.assertEqual(set(keep), self.selected())
 
+    def test_excludes_legacy_runtime_cache_alias(self):
+        self.put("runtime/README.md")
+        self.put("runtime/cache/proot-source.tar.gz")
+        self.put("runtime/cache/unpacked/src/main.c")
+        self.assertEqual({"runtime/README.md"}, self.selected())
+
     def run_pack(self, output):
         with patch('sys.argv', ['package-source.py', '--output', str(output)]), contextlib.redirect_stdout(io.StringIO()):
             pack.main()
