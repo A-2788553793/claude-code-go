@@ -24,6 +24,22 @@ def patch_android_ashmem_string_header(proot):
     source_path.write_text(source.replace(anchor, anchor + "#include <string.h>\n", 1))
 
 
+def patch_proot_termination(proot):
+    """Make Android Process.destroy() clean up tracees instead of orphaning them."""
+    source_path = proot / "src/tracee/event.c"
+    source = source_path.read_text()
+    # The pinned Termux version intentionally ignores SIGTERM. Android sends
+    # SIGTERM, then SIGKILL: killing only the tracer detaches its live tracees.
+    # Route SIGTERM through the existing fatal-signal tracee cleanup instead.
+    anchor = "\t\tcase SIGQUIT:\n\t\tcase SIGILL:"
+    patched = "\t\tcase SIGQUIT:\n\t\tcase SIGTERM:\n\t\tcase SIGILL:"
+    if source.count(patched) == 1 and source.count(anchor) == 0:
+        return
+    if source.count(anchor) != 1 or patched in source:
+        raise RuntimeError("PROOT_TERMINATION_PATCH_FAILED: expected one fatal-signal switch")
+    source_path.write_text(source.replace(anchor, patched, 1))
+
+
 def build_native(args, cache, work):
     abi = LOCK["abis"][args.abi]
     ndk = pathlib.Path(args.ndk or os.environ.get("ANDROID_NDK_HOME", ""))
@@ -46,6 +62,7 @@ def build_native(args, cache, work):
     for name, path in [("proot", proot), ("talloc", talloc), ("shmem", shmem)]:
         extract(fetch(LOCK[name], cache, args.offline), path, strip=1)
     patch_android_ashmem_string_header(proot)
+    patch_proot_termination(proot)
     # Fixed ABI capabilities, never configure by executing target programs.
     shutil.copy2(ROOT / "runtime/talloc-android-replace.h", prefix / "include/replace.h")
     shutil.copy2(talloc / "talloc.h", prefix / "include/talloc.h")

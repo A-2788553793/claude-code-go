@@ -89,7 +89,9 @@ class RuntimeService : Service() {
         stopping = true
         process?.destroy()
         NativeHub.stopRpc()
-        releaseWakeLock(); worker.shutdownNow()
+        // Do not interrupt waitFor/finally: let PRoot handle SIGTERM and reap
+        // tracees before the bounded force-kill fallback is considered.
+        releaseWakeLock(); worker.shutdown()
         if (state == "running" || state == "starting" || state == "stopping") update(false, "stopped", "Runtime service stopped")
         releaseLaunch(); super.onDestroy()
     }

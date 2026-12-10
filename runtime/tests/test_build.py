@@ -2,7 +2,7 @@ from __future__ import annotations
 import hashlib, io, json, os, pathlib, struct, sys, tarfile, tempfile, unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from buildlib import LOCK, check_digest, elf, extract, member_path, pack
-from native_build import patch_android_ashmem_string_header, verify_android_interpreter
+from native_build import patch_android_ashmem_string_header, patch_proot_termination, verify_android_interpreter
 
 class BuildTests(unittest.TestCase):
     def test_lock_pins_supported_architectures(self):
@@ -43,6 +43,29 @@ class BuildTests(unittest.TestCase):
             source.write_text("#include <stdlib.h>\n#include <stdlib.h>\n")
             with self.assertRaisesRegex(RuntimeError, "PROOT_ASHMEM_HEADER_PATCH_FAILED"):
                 patch_android_ashmem_string_header(proot)
+
+    def test_proot_sigterm_cleans_up_tracees_idempotently(self):
+        with tempfile.TemporaryDirectory() as directory:
+            proot = pathlib.Path(directory)
+            source = proot / "src/tracee/event.c"
+            source.parent.mkdir(parents=True)
+            original = "switch (signum) {\n\t\tcase SIGQUIT:\n\t\tcase SIGILL:\n\t\t\tkill_all_tracees2();\n}\n"
+            source.write_text(original)
+            patch_proot_termination(proot)
+            expected = original.replace("case SIGQUIT:\n", "case SIGQUIT:\n\t\tcase SIGTERM:\n")
+            self.assertEqual(source.read_text(), expected)
+            patch_proot_termination(proot)
+            self.assertEqual(source.read_text(), expected)
+            self.assertIn("    patch_proot_termination(proot)\n", (pathlib.Path(__file__).resolve().parents[1] / "native_build.py").read_text())
+
+    def test_proot_sigterm_patch_requires_known_signal_switch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            proot = pathlib.Path(directory)
+            source = proot / "src/tracee/event.c"
+            source.parent.mkdir(parents=True)
+            source.write_text("case SIGQUIT:\ncase SIGILL:\n")
+            with self.assertRaisesRegex(RuntimeError, "PROOT_TERMINATION_PATCH_FAILED"):
+                patch_proot_termination(proot)
 
     def test_checksum_rejects_changed_bytes(self):
         with tempfile.TemporaryDirectory() as directory:

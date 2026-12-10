@@ -116,6 +116,10 @@ jobs:
           printf 'Verified APK certificate SHA-256: %s\n' "$actual"
       - run: ./gradlew :app:testDebugUnitTest --no-daemon -Ptarget-platform=${{ matrix.flutter-target }}
         working-directory: apps/mobile/android
+      - name: Prebuild instrumentation before starting the emulator
+        if: matrix.abi == 'x86_64'
+        run: ./gradlew :app:assembleDebugAndroidTest --no-daemon -Ptarget-platform=android-x64
+        working-directory: apps/mobile/android
       # KVM setup follows the Android Emulator Runner documentation.
       # https://github.com/ReactiveCircus/android-emulator-runner
       - name: Enable accelerated Android verification
