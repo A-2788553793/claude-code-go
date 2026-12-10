@@ -49,7 +49,6 @@ class RuntimeService : Service() {
                 val config = if (intent?.getBooleanExtra("managed", false) == true) RuntimeConfig.managed(NativeHub.installer, File(applicationInfo.nativeLibraryDir), json.getString("bridgeToken"), json.getInt("port"))
                     else RuntimeConfig.from(NativeHub.jsonToNative(json) as Map<*, *>, filesDir)
                 networkWarning = config.networkWarning
-                RuntimeHealth.requireFreePort(config.port)
                 if (stopping) return@execute
                 val builder = config.builder(cacheDir.path, NativeHub.runtimePhoneToken(), NativeHub.rpc?.port ?: 8766)
                 val log = RuntimeDiagnostics(builder.environment().filterKeys { Regex("(?i)token|key|secret|password").containsMatchIn(it) }.values.toList())
@@ -120,7 +119,8 @@ class RuntimeService : Service() {
                 throw NativeFailure("runtime_conflict", "Existing runtime uses a different configuration or token")
             }
             if (serviceActive || state == "stopping") throw NativeFailure("runtime_stopping", "Previous runtime is still stopping")
-            RuntimeHealth.requireFreePort(config.port)
+            // This entry point runs on Android's main thread: never connect-probe here.
+            // The child's actual bind and worker-thread authenticated health are authoritative.
             if (phoneToken != null) {
                 if (phonePort == config.port) throw NativeFailure("invalid_port", "Bridge and phone RPC require distinct ports")
                 NativeHub.startRpc(phoneToken, phonePort)

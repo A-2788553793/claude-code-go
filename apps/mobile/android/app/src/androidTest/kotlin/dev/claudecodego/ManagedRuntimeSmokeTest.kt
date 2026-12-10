@@ -17,6 +17,7 @@ import org.json.JSONObject
 /** Real APK assets, real PRoot/Node/Claude ELF, real authenticated Bridge; no mocks or credentials. */
 @RunWith(AndroidJUnit4::class)
 class ManagedRuntimeSmokeTest {
+    private fun ephemeralLoopbackPort(): Int = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { it.localPort }
     private fun await(timeoutMs: Long, description: String, condition: () -> Boolean) {
         val deadline = SystemClock.elapsedRealtime() + timeoutMs
         while (SystemClock.elapsedRealtime() < deadline) { if (condition()) return; Thread.sleep(200) }
@@ -42,8 +43,8 @@ class ManagedRuntimeSmokeTest {
     @Test fun installsBundledAssetsRunsNodeBridgeAndOfficialCli() {
         val args = InstrumentationRegistry.getArguments()
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val bridgePort = args.getString("bridgePort", "8765").toInt()
-        val rpcPort = args.getString("phoneRpcPort", "8766").toInt()
+        val bridgePort = args.getString("bridgePort")?.toInt() ?: ephemeralLoopbackPort()
+        val rpcPort = args.getString("phoneRpcPort")?.toInt() ?: generateSequence { ephemeralLoopbackPort() }.first { it != bridgePort }
         val installTimeout = args.getString("installTimeoutMs", "900000").toLong()
         val bridgeToken = "smoke-bridge-" + UUID.randomUUID()
         val phoneToken = "smoke-phone-" + UUID.randomUUID()
@@ -100,14 +101,13 @@ class ManagedRuntimeSmokeTest {
                 scenario.onActivity { it.stopService(Intent(it, RuntimeService::class.java)) }
                 await(10_000, "Service did not stop before payload fixture") {
                     RuntimeService.status()["running"] == false && NativeHub.rpc == null &&
-                        runCatching { RuntimeHealth.requireFreePort(bridgePort); RuntimeHealth.requireFreePort(rpcPort); true }.getOrDefault(false)
+                        !RuntimeHealth.check(bridgePort, bridgeToken)
                 }
                 assertNull("Stopping the runtime must close its phone RPC listener", NativeHub.rpc)
                 NativeHub.stopRpc()
                 val smokeScript = "/opt/claude-code-go/runtime-smoke.mjs"
                 assertTrue("Packaged runtime smoke script is absent", RuntimeArchive.guestFile(root.toPath(), smokeScript).toFile().isFile)
-                val smokePort = RpcPolicy.port(args.getString("runtimeSmokePort", "18765").toInt())
-                RuntimeHealth.requireFreePort(smokePort)
+                val smokePort = RpcPolicy.port(args.getString("runtimeSmokePort")?.toInt() ?: generateSequence { ephemeralLoopbackPort() }.first { it != bridgePort && it != rpcPort })
                 val builder = config.builder(context.cacheDir.path, arguments = listOf(smokeScript))
                 builder.environment()["CCG_SMOKE_PORT"] = smokePort.toString()
                 val smokeOutput = runProcess(builder, 180)
