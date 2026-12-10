@@ -1,13 +1,16 @@
 # Claude Code Go protocol v1
 
-Independent implementation. Bridge listens on 127.0.0.1:8765 by default. All /v1 routes and WebSockets require Authorization: Bearer <BRIDGE_TOKEN>. No browser Origin accepted except localhost / 127.0.0.1. JSON errors: {error:{code,message}}. All non-health operations use explicit IDs. Credentials never appear in responses or events.
+Independent implementation. Bridge listens on 127.0.0.1:8765 by default. All /v1 routes and WebSockets except GET /v1/challenge require Authorization: Bearer <BRIDGE_TOKEN> (at least 24 characters). No browser Origin accepted except localhost / 127.0.0.1. JSON errors: {error:{code,message,field?}}; field names the first invalid input for VALIDATION_ERROR. All non-health operations use explicit IDs. Credentials never appear in responses or events.
 
 ## HTTP
-- GET /v1/health -> {ok:true,version:string,capabilities:{desktop:boolean,cli:boolean,phone:boolean}}
+- GET /v1/challenge?nonce=<16-128 hex> (unauthenticated) -> {proof:hex}. proof = HMAC-SHA256(key=BRIDGE_TOKEN, "claude-code-go-health:"+nonce). Health checks verify it before sending the token.
+- GET /v1/health -> {ok:true,version:string,capabilities:{desktop:boolean,cli:boolean,phone:boolean,protocols:string[]}}. phone is true only when PHONE_RPC_URL/TOKEN are set and phone-mcp exists; otherwise the phone MCP server is not registered.
 - GET /v1/config -> public profile (no apiKey/authToken).
-- PUT /v1/config <- {baseUrl:string,authType:"api-key"|"bearer",credential:string,model:string,claudeExecutable?:string,permissionMode?:"default"|"acceptEdits"}; process-local credential, public settings persisted. No bypass-permissions mode.
+- PUT /v1/config <- {baseUrl:string,protocol?:"anthropic"|"openai-chat"|"openai-responses",authType:"api-key"|"bearer",credential:string,model:string,smallModel?:string,claudeExecutable?:string,permissionMode?:"default"|"acceptEdits"}; process-local credential (trimmed), public settings persisted. No bypass-permissions mode. baseUrl is stored without trailing "/" or "/v1". OpenAI protocols force authType bearer and run the CLI through a loopback protocol adapter (random port, random token). smallModel (empty = main model) feeds ANTHROPIC_SMALL_FAST_MODEL/ANTHROPIC_DEFAULT_HAIKU_MODEL; on non-official endpoints the Sonnet/Opus aliases follow model.
 - GET /v1/sessions -> {sessions:Session[]}
-- POST /v1/sessions <- {title?:string,cwd:string,mode:"desktop"|"cli"} -> Session
+- POST /v1/sessions <- {title?:string,cwd:string,mode:"desktop"|"cli"} -> Session. Without a title, title is "" and autoTitle:true until the first user message sets it.
+- PATCH /v1/sessions/:id <- {title:string} -> Session
+- DELETE /v1/sessions/:id -> {ok:true}. Stops any executor first, then removes the session and its events.
 - GET /v1/sessions/:id -> Session
 - POST /v1/sessions/:id/messages <- {text:string} -> {accepted:true}. Launch SDK; reject active lease.
 - POST /v1/sessions/:id/interrupt -> {ok:true}. Wait for process/query release.
@@ -16,12 +19,12 @@ Independent implementation. Bridge listens on 127.0.0.1:8765 by default. All /v1
 - GET /v1/sessions/:id/events?after=0 -> {events:Event[],latestSeq:number,truncated?:boolean}
 - GET /v1/files?sessionId=UUID&path=relative -> {entries?:{name:string,path:string,isDirectory:boolean}[],content?:string,path:string}; workspace-scoped read only.
 
-Session: {id:string,title:string,cwd:string,mode:"desktop"|"cli",status:"idle"|"running"|"error",claudeSessionId?:string,createdAt:string,updatedAt:string}.
+Session: {id:string,title:string,cwd:string,mode:"desktop"|"cli",status:"idle"|"running"|"error",claudeSessionId?:string,claudeSessionConfirmed?:boolean,autoTitle?:boolean,createdAt:string,updatedAt:string}. claudeSessionConfirmed=false means the ID is allocated but no turn was saved: executors use --session-id/sessionId instead of --resume, and a CLI that exits non-zero right away without input is relaunched once with the other variant.
 Event: {seq:number,sessionId:string,type:string,payload:object,ts:string}. Types: user_message {text,id?} (server-persisted input; reconcile optimistic UI); text_delta {text}; assistant_message {text}; tool_start {id,name,input}; tool_result {id,content,isError?}; approval_request {requestId,toolName,input}; result {text?,costUsd?,isError?}; error {message}; status {status}; terminal_output {data}; terminal_exit {exitCode}; session_updated {session:Session}; system {message}.
 
 ## WebSockets
-GET /v1/events?sessionId=UUID&after=0 sends Event JSON, including replay. Client must de-duplicate seq and ignore events for obsolete connections. Gap indicated by system event or reload via HTTP.
-GET /v1/sessions/:id/terminal creates/reuses node-pty lease in CLI mode. Client messages {type:"input",data:string} or {type:"resize",cols:int,rows:int}. Server sends {type:"output",data:string} / {type:"exit",exitCode:number}. Process is not duplicated by reconnect. Output buffer replay is allowed, never input replay.
+GET /v1/events?sessionId=UUID&after=0 sends Event JSON, including replay. Client must de-duplicate seq and ignore events for obsolete connections. Gap indicated by an ephemeral (not persisted) system event {truncated:true} or reload via HTTP.
+GET /v1/sessions/:id/terminal creates/reuses node-pty lease in CLI mode. Client messages {type:"input",data:string} or {type:"resize",cols:int,rows:int}. Server sends {type:"output",data:string} / {type:"exit",exitCode:number}. Process is not duplicated by reconnect; concurrent attaches during startup share one start. Output buffer replay is allowed, never input replay. Output is coalesced (~16 ms) into terminal_output events. A CLI with no attached terminal stops after 10 min idle; at most 3 CLIs run at once (longest-idle detached one is stopped first, else CLI_LIMIT). Event and index writes are batched (~200 ms).
 
 ## Native Android channels
 MethodChannel `dev.claudecodego/native`; EventChannel `dev.claudecodego/events`. Methods:
@@ -29,7 +32,8 @@ MethodChannel `dev.claudecodego/native`; EventChannel `dev.claudecodego/events`.
 - openAccessibilitySettings / requestShizuku / requestRoot / requestScreenCapture -> status map
 - startRuntime({rootfsPath?,bridgePath?,bridgeToken,port?,nodePath?,prootPath?,phoneRpcToken?,phoneRpcPort?}) -> status map. Legacy/manual host configuration; regular users use the bundled offline installer and startManagedRuntime.
 - stopRuntime -> status map
-- runtimeStatus -> {running:boolean,state:string,healthy:boolean,message?:string,rpcPort?:int,bootstrap:BootstrapStatus}. running means the actual Bridge child, not a Phone RPC-only service; healthy is true only after authenticated /v1/health ok.
+- requestNotificationPermission -> {granted:boolean}. Android 13+ POST_NOTIFICATIONS prompt; true immediately below API 33 or when already granted. Called before installing/starting the managed runtime.
+- runtimeStatus -> {running:boolean,state:string,healthy:boolean,message?:string,rpcPort?:int,bootstrap:BootstrapStatus}. running means the actual Bridge child, not a Phone RPC-only service; healthy is true only after the /v1/challenge proof verifies and authenticated /v1/health is ok; the port must be free before the Bridge starts.
 - runtimeInstallStatus -> {bootstrap:BootstrapStatus}. Read-only query; does not start or install anything.
 - installManagedRuntime -> {bootstrap:BootstrapStatus}. Starts an app-owned foreground offline installation worker and returns immediately; state/progress arrive via events or status.
 - cancelRuntimeInstall -> {bootstrap:BootstrapStatus}. Cancels installation; never clears persisted HOME/workspace.

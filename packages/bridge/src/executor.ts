@@ -9,12 +9,55 @@ interface Deferred<T> {promise: Promise<T>; resolve: (value: T) => void}
 function deferred<T>(): Deferred<T> { let resolve!: (value: T) => void; const promise = new Promise<T>(r => {resolve = r;}); return {promise, resolve}; }
 interface Lease {kind: Mode; done: Deferred<void>; abort: AbortController; query?: SdkQuery; pty?: PtyProcess; stopping: boolean}
 interface Approval {sessionId: string; resolve: (answer: PermissionResult) => void; input: Record<string, unknown>; dispose: () => void}
+export interface ExecutorOptions {
+  stopTimeoutMs?: number;
+  /** A CLI with no attached terminal is stopped after this long; its Claude session resumes on the next attach. */
+  cliIdleMs?: number;
+  /** Maximum concurrently running CLI processes; idle ones are stopped first to make room. */
+  maxCli?: number;
+  /** A CLI that exits non-zero this soon without user input is treated as a failed resume and retried once. */
+  earlyExitMs?: number;
+  /** Terminal output is merged for this long before it becomes one event. */
+  outputCoalesceMs?: number;
+}
+
+/** Stable handle for the terminal socket even if the underlying CLI process is replaced by a retry. */
+class TerminalHandle implements PtyProcess {
+  private dataHandlers = new Set<(data: string) => void>();
+  private exitHandlers = new Set<(event: {exitCode: number; signal?: number}) => void>();
+  constructor(public current: PtyProcess) {}
+  write(data: string): void { this.current.write(data); }
+  resize(cols: number, rows: number): void { this.current.resize(cols, rows); }
+  kill(signal?: string): void { this.current.kill(signal); }
+  onData(handler: (data: string) => void) { this.dataHandlers.add(handler); return {dispose: () => { this.dataHandlers.delete(handler); }}; }
+  onExit(handler: (event: {exitCode: number; signal?: number}) => void) { this.exitHandlers.add(handler); return {dispose: () => { this.exitHandlers.delete(handler); }}; }
+  emitData(data: string): void { for (const handler of this.dataHandlers) handler(data); }
+  emitExit(event: {exitCode: number; signal?: number}): void { for (const handler of this.exitHandlers) handler(event); }
+}
+
 export class Executor {
   private leases = new Map<string, Lease>();
   private transitions = new Set<string>();
   private approvals = new Map<string, Approval>();
+  /** In-flight CLI starts, so a second terminal socket waits instead of failing with EXECUTOR_BUSY. */
+  private starting = new Map<string, Promise<PtyProcess>>();
+  private attachments = new Map<string, number>();
+  private idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private detachedAt = new Map<string, number>();
+  readonly stopTimeoutMs: number;
+  private readonly cliIdleMs: number;
+  private readonly maxCli: number;
+  private readonly earlyExitMs: number;
+  private readonly outputCoalesceMs: number;
   constructor(readonly store: SessionStore, readonly config: ConfigManager,
-    private queryFactory: QueryFactory = officialQuery, private ptyFactory?: PtyFactory, readonly stopTimeoutMs = 5000) {}
+    private queryFactory: QueryFactory = officialQuery, private ptyFactory?: PtyFactory, options: ExecutorOptions | number = {}) {
+    const o = typeof options === 'number' ? {stopTimeoutMs: options} : options;
+    this.stopTimeoutMs = o.stopTimeoutMs ?? 5000;
+    this.cliIdleMs = o.cliIdleMs ?? 10 * 60 * 1000;
+    this.maxCli = o.maxCli ?? 3;
+    this.earlyExitMs = o.earlyExitMs ?? 8000;
+    this.outputCoalesceMs = o.outputCoalesceMs ?? 16;
+  }
   private acquire(id: string, mode: Mode): Lease {
     const session = this.store.get(id);
     if (this.leases.has(id) || this.transitions.has(id)) throw new BridgeError('EXECUTOR_BUSY', 'Session already has an executor or mode transfer', 409);
@@ -26,36 +69,50 @@ export class Executor {
   }
   private release(id: string, lease: Lease, failed = false): void {
     if (this.leases.get(id) !== lease) return;
-    this.cancelApprovals(id); this.leases.delete(id);
+    this.cancelApprovals(id); this.leases.delete(id); this.clearIdle(id);
     this.store.update(id, {status: failed ? 'error' : 'idle'}); this.store.append(id, 'status', {status: failed ? 'error' : 'idle'});
     lease.done.resolve();
   }
+  private mcpServers(): NonNullable<Options['mcpServers']> {
+    const phone = this.config.phoneMcp();
+    return phone ? {phone} : {};
+  }
   async startMessage(id: string, text: string): Promise<void> {
+    await this.config.prepare();
     const lease = this.acquire(id, 'desktop');
     const s = this.store.get(id), profile = this.config.publicProfile();
     try {
       this.store.append(id, 'user_message', {text});
+      this.store.autoTitle(id, text);
       const options: Options = {cwd: s.cwd, env: this.config.sdkEnv(), model: profile.model,
         permissionMode: profile.permissionMode, abortController: lease.abort, includePartialMessages: true,
-        ...(s.claudeSessionId ? {resume: s.claudeSessionId} : {}),
+        // An allocated-but-unconfirmed ID has no transcript yet: create it under that ID instead of resuming.
+        ...(s.claudeSessionId ? (s.claudeSessionConfirmed === false ? {sessionId: s.claudeSessionId} : {resume: s.claudeSessionId}) : {}),
         ...(profile.claudeExecutable ? {pathToClaudeCodeExecutable: profile.claudeExecutable} : {}),
-        mcpServers: {phone: this.config.phoneMcp()}, strictMcpConfig: true,
+        mcpServers: this.mcpServers(), strictMcpConfig: true,
         canUseTool: (name, input, context) => this.requestApproval(id, name, input, context.signal),
         stderr: data => { this.store.append(id, 'system', {message: data.slice(0, 8192)}); },
       };
       lease.query = await this.queryFactory({prompt: text, options});
       if (lease.stopping) { lease.abort.abort(); lease.query.close(); }
-      void this.consume(id, lease);
+      void this.consume(id, lease, s.claudeSessionId ? s.claudeSessionConfirmed !== false : undefined);
     } catch (error) {
       this.store.append(id, 'error', {message: error instanceof Error ? error.message : String(error)});
       this.release(id, lease, true); throw error;
     }
   }
-  private async consume(id: string, lease: Lease): Promise<void> {
+  /** `resumed` is true for --resume, false for a pre-allocated --session-id, undefined for a brand-new session. */
+  private async consume(id: string, lease: Lease, resumed?: boolean): Promise<void> {
     let failed = false;
     try { for await (const message of lease.query!) {
       const data = object(message);
-      if (data.type === 'result' && data.is_error === true) failed = true;
+      if (data.type === 'result' && data.is_error === true) {
+        failed = true;
+        // Self-heal the resume mode so the next turn uses the variant that matches the saved transcript.
+        const errors = Array.isArray(data.errors) ? data.errors.join('\n') : String(data.result ?? '');
+        if (resumed === true && /no conversation found|session.*not found/i.test(errors)) this.store.update(id, {claudeSessionConfirmed: false});
+        if (resumed === false && /already (?:in use|exists)/i.test(errors)) this.store.update(id, {claudeSessionConfirmed: true});
+      }
       this.convert(id, message);
     } }
     catch (error) { if (!lease.stopping) { failed = true; this.store.append(id, 'error', {message: error instanceof Error ? error.message : String(error)}); } }
@@ -66,7 +123,8 @@ export class Executor {
   }
   private convert(id: string, raw: unknown): void {
     const message = object(raw);
-    if (uuid.safeParse(message.session_id).success && this.store.get(id).claudeSessionId !== message.session_id) this.store.update(id, {claudeSessionId: message.session_id as string});
+    // The SDK reports the ID of a session it created or resumed, so it is resumable.
+    if (uuid.safeParse(message.session_id).success && this.store.get(id).claudeSessionId !== message.session_id) this.store.update(id, {claudeSessionId: message.session_id as string, claudeSessionConfirmed: true});
     if (message.type === 'stream_event') {
       const event = object(message.event), delta = object(event.delta);
       if (event.type === 'content_block_delta' && delta.type === 'text_delta' && typeof delta.text === 'string') this.store.append(id, 'text_delta', {text: delta.text});
@@ -111,30 +169,112 @@ export class Executor {
       this.approvals.delete(key); request.dispose(); request.resolve({behavior: 'deny', message: 'Execution interrupted', interrupt: true});
     }
   }
-  async terminal(id: string): Promise<PtyProcess> {
+  /** Terminal sockets register here so CLIs nobody is watching are stopped after cliIdleMs. */
+  attach(id: string): () => void {
+    this.attachments.set(id, (this.attachments.get(id) ?? 0) + 1); this.clearIdle(id); this.detachedAt.delete(id);
+    let released = false;
+    return () => {
+      if (released) return; released = true;
+      const count = (this.attachments.get(id) ?? 1) - 1;
+      if (count > 0) { this.attachments.set(id, count); return; }
+      this.attachments.delete(id); this.detachedAt.set(id, Date.now());
+      if (this.leases.get(id)?.kind !== 'cli') return;
+      const timer = setTimeout(() => {
+        this.idleTimers.delete(id);
+        if (this.attachments.has(id) || this.leases.get(id)?.kind !== 'cli') return;
+        this.store.append(id, 'system', {message: 'CLI stopped after being idle without a terminal; reopening the terminal resumes the same Claude session.', idleStop: true});
+        void this.interrupt(id).catch(() => {});
+      }, this.cliIdleMs);
+      timer.unref?.(); this.idleTimers.set(id, timer);
+    };
+  }
+  private clearIdle(id: string): void { const timer = this.idleTimers.get(id); if (timer) { clearTimeout(timer); this.idleTimers.delete(id); } }
+  /** Stops the longest-detached CLI when starting another would exceed maxCli. */
+  private async makeRoomForCli(id: string): Promise<void> {
+    const running = [...this.leases].filter(([key, lease]) => key !== id && lease.kind === 'cli' && !lease.stopping).map(([key]) => key);
+    const starting = [...this.starting.keys()].filter(key => key !== id).length;
+    if (running.length + starting < this.maxCli) return;
+    const idle = running.filter(key => !this.attachments.has(key)).sort((a, b) => (this.detachedAt.get(a) ?? 0) - (this.detachedAt.get(b) ?? 0));
+    if (!idle.length) throw new BridgeError('CLI_LIMIT', 'Too many terminals are open; close one before starting another CLI', 409);
+    this.store.append(idle[0]!, 'system', {message: 'CLI stopped to free resources for another terminal; reopening resumes the same Claude session.', idleStop: true});
+    await this.interrupt(idle[0]!);
+  }
+  terminal(id: string): Promise<PtyProcess> {
     const existing = this.leases.get(id);
-    if (existing?.kind === 'cli' && existing.pty && !existing.stopping && !this.transitions.has(id)) return existing.pty;
+    if (existing?.kind === 'cli' && existing.pty && !existing.stopping && !this.transitions.has(id)) return Promise.resolve(existing.pty);
+    const pending = this.starting.get(id);
+    if (pending) return pending;
+    const start = this.startTerminal(id).finally(() => { this.starting.delete(id); });
+    this.starting.set(id, start);
+    return start;
+  }
+  private cliArgs(resume: boolean, claudeId: string): string[] {
+    const profile = this.config.publicProfile(), mcp = this.config.phoneMcp();
+    const args = [resume ? '--resume' : '--session-id', claudeId, '--model', profile.model, '--permission-mode', profile.permissionMode, '--strict-mcp-config'];
+    // Tokens travel in the child environment, never in argv/process listings.
+    if (mcp) args.push('--mcp-config', JSON.stringify({mcpServers: {phone: {...mcp, env: Object.fromEntries(Object.keys(mcp.env).map(key => [key, '$' + '{' + key + '}']))}}}));
+    return args;
+  }
+  private async startTerminal(id: string): Promise<PtyProcess> {
+    await this.config.prepare();
+    if (this.store.get(id).mode === 'cli') await this.makeRoomForCli(id);
     const lease = this.acquire(id, 'cli');
     try {
       const spawn = this.ptyFactory ?? await loadPty();
-      const s = this.store.get(id), profile = this.config.publicProfile(), claudeId = s.claudeSessionId ?? randomUUID();
-      const args = [s.claudeSessionId ? '--resume' : '--session-id', claudeId, '--model', profile.model, '--permission-mode', profile.permissionMode,
-        '--strict-mcp-config', '--mcp-config', JSON.stringify({mcpServers: {phone: this.config.phoneMcp()}})];
-      // Token travels in child environment, not argv/process listings.
-      const mcp = this.config.phoneMcp();
-      args[args.length - 1] = JSON.stringify({mcpServers: {phone: {...mcp, env: Object.fromEntries(Object.keys(mcp.env).map(key => [key, '$' + '{' + key + '}']))}}});
-      const pty = await spawn(profile.claudeExecutable ?? 'claude', args, {cwd: s.cwd, env: this.config.executionEnv(), name: 'xterm-256color', cols: 80, rows: 24});
-      lease.pty = pty;
-      this.store.update(id, {claudeSessionId: claudeId});
-      const data = pty.onData(value => this.store.append(id, 'terminal_output', {data: value.slice(0, 64 * 1024)}));
-      const exit = pty.onExit(event => { data.dispose(); exit.dispose(); this.store.append(id, 'terminal_exit', {exitCode: event.exitCode}); this.release(id, lease, event.exitCode !== 0 && !lease.stopping); });
-      if (lease.stopping) pty.kill('SIGTERM');
-      return pty;
+      const s = this.store.get(id), profile = this.config.publicProfile();
+      const env = this.config.executionEnv();
+      this.config.seedCliConfig(s.cwd, env);
+      const claudeId = s.claudeSessionId ?? randomUUID();
+      // Legacy sessions without the flag were always resumed; keep that and rely on the retry below.
+      let resume = !!s.claudeSessionId && s.claudeSessionConfirmed !== false;
+      const launch = () => spawn(profile.claudeExecutable ?? 'claude', this.cliArgs(resume, claudeId), {cwd: s.cwd, env, name: 'xterm-256color', cols: 80, rows: 24});
+      const handle = new TerminalHandle(await launch());
+      lease.pty = handle;
+      // Allocated, not yet confirmed: the transcript only exists after the first submitted turn.
+      this.store.update(id, {claudeSessionId: claudeId, claudeSessionConfirmed: resume});
+      let buffer = '', flushTimer: ReturnType<typeof setTimeout> | undefined;
+      const flush = () => {
+        if (flushTimer) { clearTimeout(flushTimer); flushTimer = undefined; }
+        while (buffer) { this.store.append(id, 'terminal_output', {data: buffer.slice(0, 64 * 1024)}); buffer = buffer.slice(64 * 1024); }
+      };
+      const output = (value: string) => {
+        handle.emitData(value); buffer += value;
+        if (buffer.length >= 32 * 1024) flush(); else flushTimer ??= setTimeout(flush, this.outputCoalesceMs);
+      };
+      let typed = false, retried = false;
+      const write = handle.write.bind(handle);
+      handle.write = data => {
+        write(data);
+        if (!typed && /[\r\n]/.test(data)) { typed = true; if (!resume) { resume = true; this.store.update(id, {claudeSessionConfirmed: true}); } }
+      };
+      const watch = (pty: PtyProcess, startedAt: number) => {
+        const data = pty.onData(output);
+        const exit = pty.onExit(event => {
+          data.dispose(); exit.dispose();
+          // A failed --resume (no transcript) or --session-id (already exists) exits at once; flip the mode and retry once.
+          if (!retried && !typed && !lease.stopping && event.exitCode !== 0 && Date.now() - startedAt < this.earlyExitMs) {
+            retried = true; resume = !resume;
+            this.store.update(id, {claudeSessionConfirmed: resume});
+            this.store.append(id, 'system', {message: resume ? 'Claude session already exists; resuming it.' : 'Saved Claude session was not found; starting it fresh with the same ID.'});
+            Promise.resolve(launch()).then(next => { handle.current = next; watch(next, Date.now()); }).catch(error => {
+              flush(); this.store.append(id, 'error', {message: error instanceof Error ? error.message : String(error)});
+              this.store.append(id, 'terminal_exit', {exitCode: event.exitCode}); handle.emitExit(event); this.release(id, lease, true);
+            });
+            return;
+          }
+          flush(); this.store.append(id, 'terminal_exit', {exitCode: event.exitCode}); handle.emitExit(event);
+          this.release(id, lease, event.exitCode !== 0 && !lease.stopping);
+        });
+      };
+      watch(handle.current, Date.now());
+      if (lease.stopping) handle.kill('SIGTERM');
+      if (!this.attachments.has(id)) this.attach(id)();
+      return handle;
     } catch (error) { this.store.append(id, 'error', {message: error instanceof Error ? error.message : String(error)}); this.release(id, lease, true); throw error; }
   }
   async interrupt(id: string): Promise<void> {
     this.store.get(id); const lease = this.leases.get(id); if (!lease) return;
-    lease.stopping = true; this.cancelApprovals(id);
+    lease.stopping = true; this.cancelApprovals(id); this.clearIdle(id);
     if (lease.query) { void lease.query.interrupt().catch(() => {}); lease.abort.abort(); lease.query.close(); }
     else if (lease.pty) lease.pty.kill('SIGTERM');
     const kill = setTimeout(() => lease.pty?.kill('SIGKILL'), Math.min(1000, this.stopTimeoutMs / 2));
@@ -149,5 +289,16 @@ export class Executor {
     try { await this.interrupt(id); return this.store.update(id, {mode, status: 'idle'}); }
     finally { this.transitions.delete(id); }
   }
-  async close(): Promise<void> { await Promise.all([...this.leases.keys()].map(id => this.interrupt(id))); }
+  /** Stops any executor, then removes the session and its history. */
+  async remove(id: string): Promise<void> {
+    this.store.get(id);
+    if (this.transitions.has(id)) throw new BridgeError('EXECUTOR_BUSY', 'A mode transfer is in progress', 409);
+    this.transitions.add(id);
+    try { await this.starting.get(id)?.catch(() => {}); await this.interrupt(id); this.clearIdle(id); this.attachments.delete(id); this.detachedAt.delete(id); this.store.delete(id); }
+    finally { this.transitions.delete(id); }
+  }
+  async close(): Promise<void> {
+    for (const id of [...this.idleTimers.keys()]) this.clearIdle(id);
+    await Promise.all([...this.leases.keys()].map(id => this.interrupt(id)));
+  }
 }

@@ -32,7 +32,7 @@ class MockPty implements PtyProcess {
   onExit(fn: (e: {exitCode: number}) => void) {this.exits.add(fn); return {dispose: () => {this.exits.delete(fn);}};}
   output(data: string) {for (const fn of this.data) fn(data);} exit(exitCode: number) {for (const fn of this.exits) fn({exitCode});}
 }
-async function until(predicate: () => boolean) {for (let i = 0; i < 200; i++) {if (predicate()) return; await tick();} assert.fail('Condition did not settle');}
+async function until(predicate: () => boolean) {const end = Date.now() + 3000; while (Date.now() < end) {if (predicate()) return; await new Promise(r => setTimeout(r, 2));} assert.fail('Condition did not settle');}
 async function fixture(t: TestContext, extra: Partial<BridgeOptions> = {}) {
   const dir = await mkdtemp(resolve('.test-state-'));
   const cwd = join(dir, 'workspace'); await mkdir(cwd);
@@ -188,7 +188,7 @@ test('SDK stream mapping, approvals allow/deny, interrupt and captured session i
   for (const type of ['user_message', 'text_delta', 'assistant_message', 'tool_start', 'tool_result', 'approval_request']) assert.ok(types.includes(type), type);
   assert.equal(f.store.replay(id).events.filter(e => e.type === 'user_message').length, 1);
   assert.ok(types.indexOf('assistant_message') < types.indexOf('tool_start'));
-  assert.equal(options.mcpServers?.phone.type, 'stdio'); assert.ok(f.config.mcpPath.endsWith('/packages/phone-mcp/dist/index.js'));
+  assert.equal(options.mcpServers?.phone.type, 'stdio'); assert.ok(f.config.mcpPath.replace(/\\/g, '/').endsWith('/packages/phone-mcp/dist/index.js'));
 });
 
 test('user messages survive a bridge restart with assistant history', async t => {
@@ -244,11 +244,15 @@ test('WebSocket auth, replay, live sequence and PTY reconnect without duplicate 
 test('SDK error result preserves allocated CLI id and surfaces actionable recovery', async t => {
   const f = await fixture(t); const id = await f.create('cli'); await f.executor.terminal(id); await f.executor.switchMode(id, 'desktop');
   const claudeId = f.store.get(id).claudeSessionId; await f.executor.startMessage(id, 'first desktop turn');
-  assert.equal(f.queries[0].options.resume, claudeId);
-  f.queries[0].query.push({type: 'result', is_error: true, errors: ['No conversation found']}); f.queries[0].query.end();
+  // The CLI never saved a turn, so the desktop turn creates the transcript under the allocated ID.
+  assert.equal(f.queries[0].options.resume, undefined); assert.equal(f.queries[0].options.sessionId, claudeId);
+  f.queries[0].query.push({type: 'result', is_error: true, errors: ['Session ID already in use']}); f.queries[0].query.end();
   await until(() => f.store.get(id).status === 'error');
   assert.equal(f.store.get(id).claudeSessionId, claudeId);
   assert.ok(JSON.stringify(f.store.replay(id)).includes('only allocated its ID'));
+  // The conflict proves the transcript exists, so the next turn resumes it.
+  assert.equal(f.store.get(id).claudeSessionConfirmed, true);
+  await f.executor.startMessage(id, 'retry'); assert.equal(f.queries[1].options.resume, claudeId); await f.executor.interrupt(id);
 });
 
 test('AskUserQuestion complete input and updated answer roundtrip reaches SDK', async t => {

@@ -1,0 +1,250 @@
+import test, {type TestContext} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp, mkdir, readFile, rm, writeFile} from 'node:fs/promises';
+import {join, resolve} from 'node:path';
+import {createHmac} from 'node:crypto';
+import type {Options} from '@anthropic-ai/claude-agent-sdk';
+import {createBridge, challengeProof, type BridgeOptions} from '../src/server.js';
+import {SessionStore, titleFromMessage} from '../src/store.js';
+import {Redactor} from '../src/security.js';
+import {ConfigManager, normalizeBaseUrl, requestUrl} from '../src/config.js';
+import {DEFAULT_MODEL} from '../src/types.js';
+import {BRIDGE_VERSION} from '../src/version.js';
+import type {SdkQuery, PtyProcess, PtySpawnOptions} from '../src/adapters.js';
+import type {AdapterOptions, ProtocolAdapter} from '../src/protocol/index.js';
+
+const token = 'test-bridge-token-0000000000';
+const headers = {authorization: 'Bearer ' + token};
+const profile = {baseUrl: 'https://relay.example.test/v1/', authType: 'api-key' as const, model: 'relay-model', credential: '  relay-secret-credential \n', permissionMode: 'default' as const};
+
+class MockQuery implements SdkQuery {
+  private values: unknown[] = []; private wake?: () => void; private ended = false;
+  push(value: unknown) {this.values.push(value); this.wake?.();}
+  end() {this.ended = true; this.wake?.();}
+  async *[Symbol.asyncIterator]() {while (!this.ended || this.values.length) {if (this.values.length) yield this.values.shift(); else await new Promise<void>(r => {this.wake = r;});}}
+  async interrupt() {}
+  close() {this.end();}
+}
+class MockPty implements PtyProcess {
+  inputs: string[] = []; kills: string[] = []; exitOnKill = true;
+  private data = new Set<(data: string) => void>(); private exits = new Set<(e: {exitCode: number}) => void>();
+  write(data: string) {this.inputs.push(data);} resize() {}
+  kill(signal = 'SIGTERM') {this.kills.push(signal); if (this.exitOnKill) queueMicrotask(() => this.exit(0));}
+  onData(fn: (data: string) => void) {this.data.add(fn); return {dispose: () => {this.data.delete(fn);}};}
+  onExit(fn: (e: {exitCode: number}) => void) {this.exits.add(fn); return {dispose: () => {this.exits.delete(fn);}};}
+  output(data: string) {for (const fn of this.data) fn(data);} exit(exitCode: number) {for (const fn of [...this.exits]) fn({exitCode});}
+}
+async function until(predicate: () => boolean) {const end = Date.now() + 3000; while (Date.now() < end) {if (predicate()) return; await new Promise(r => setTimeout(r, 2));} assert.fail('Condition did not settle');}
+async function tempDir(t: TestContext) {
+  const dir = await mkdtemp(resolve('.test-state-'));
+  t.after(async () => {assert.ok(dir.startsWith(resolve('.test-state-'))); await rm(dir, {recursive: true, force: true});});
+  return dir;
+}
+async function fixture(t: TestContext, extra: Partial<BridgeOptions> = {}, env: NodeJS.ProcessEnv = {}) {
+  const dir = await mkdtemp(resolve('.test-state-'));
+  const cwd = join(dir, 'workspace'); await mkdir(cwd);
+  const queries: {query: MockQuery; options: Options}[] = [];
+  const spawns: {args: string[]; options: PtySpawnOptions; pty: MockPty}[] = [];
+  const bridge = await createBridge({token, stateDir: join(dir, 'state'), workspaceRoot: cwd,
+    env: {PATH: process.env.PATH, HOME: dir, BRIDGE_TOKEN: token, ...env},
+    queryFactory: ({options}) => {const query = new MockQuery(); queries.push({query, options}); return query;},
+    ptyFactory: (_file, args, options) => {const pty = new MockPty(); spawns.push({args, options, pty}); return pty;}, ...extra});
+  await bridge.app.ready();
+  t.after(async () => {await bridge.app.close(); await rm(dir, {recursive: true, force: true});});
+  const request = (method: 'GET'|'POST'|'PUT'|'PATCH'|'DELETE', url: string, payload?: object) => bridge.app.inject({method, url, headers, ...(payload ? {payload} : {})});
+  const create = async (mode: 'desktop'|'cli' = 'desktop', title?: string) => {
+    const response = await request('POST', '/v1/sessions', {cwd, mode, ...(title === undefined ? {} : {title})});
+    assert.equal(response.statusCode, 201, response.body); return response.json().id as string;
+  };
+  return {...bridge, dir, cwd, queries, spawns, request, create};
+}
+
+test('version constant matches package manifests', async () => {
+  for (const path of ['package.json', '../../package.json']) assert.equal(JSON.parse(await readFile(path, 'utf8')).version, BRIDGE_VERSION);
+  assert.equal(DEFAULT_MODEL, 'claude-sonnet-5-5');
+});
+
+test('base URL normalization and request preview per protocol', () => {
+  for (const value of ['https://relay.test/v1', 'https://relay.test/v1/', 'https://relay.test/', ' https://relay.test//v1// ']) assert.equal(normalizeBaseUrl(value), 'https://relay.test');
+  assert.equal(normalizeBaseUrl('https://relay.test/api/v1'), 'https://relay.test/api');
+  assert.equal(requestUrl('https://relay.test/v1', 'anthropic'), 'https://relay.test/v1/messages');
+  assert.equal(requestUrl('https://relay.test', 'openai-chat'), 'https://relay.test/v1/chat/completions');
+  assert.equal(requestUrl('https://relay.test/', 'openai-responses'), 'https://relay.test/v1/responses');
+});
+
+test('config normalizes address, trims key, routes helper models and forces bearer for OpenAI', async t => {
+  const f = await fixture(t);
+  const saved = await f.request('PUT', '/v1/config', profile);
+  assert.equal(saved.statusCode, 200, saved.body);
+  assert.equal(saved.json().baseUrl, 'https://relay.example.test'); assert.equal(saved.json().protocol, 'anthropic');
+  let env = f.config.executionEnv();
+  assert.equal(env.ANTHROPIC_BASE_URL, 'https://relay.example.test'); assert.equal(env.ANTHROPIC_API_KEY, 'relay-secret-credential');
+  // Relays usually serve one model, so every alias follows it unless a helper model is chosen.
+  assert.equal(env.ANTHROPIC_DEFAULT_HAIKU_MODEL, 'relay-model'); assert.equal(env.ANTHROPIC_SMALL_FAST_MODEL, 'relay-model'); assert.equal(env.ANTHROPIC_DEFAULT_OPUS_MODEL, 'relay-model');
+  await f.request('PUT', '/v1/config', {...profile, smallModel: 'relay-mini'});
+  env = f.config.executionEnv(); assert.equal(env.ANTHROPIC_DEFAULT_HAIKU_MODEL, 'relay-mini'); assert.equal(env.ANTHROPIC_DEFAULT_SONNET_MODEL, 'relay-model');
+  await f.request('PUT', '/v1/config', {...profile, smallModel: ''});
+  assert.equal(f.config.publicProfile().smallModel, undefined);
+  // The official endpoint keeps the CLI's own Haiku default unless the user chooses one.
+  await f.request('PUT', '/v1/config', {...profile, baseUrl: 'https://api.anthropic.com/v1'});
+  env = f.config.executionEnv(); assert.equal(env.ANTHROPIC_DEFAULT_HAIKU_MODEL, undefined); assert.equal(env.ANTHROPIC_DEFAULT_OPUS_MODEL, undefined);
+  const openai = await f.request('PUT', '/v1/config', {...profile, protocol: 'openai-chat', authType: 'api-key'});
+  assert.equal(openai.json().authType, 'bearer');
+  const invalid = await f.request('PUT', '/v1/config', {...profile, baseUrl: 'ftp://relay.test'});
+  assert.equal(invalid.statusCode, 400); assert.equal(invalid.json().error.code, 'VALIDATION_ERROR'); assert.equal(invalid.json().error.field, 'baseUrl');
+  assert.equal((await f.request('PUT', '/v1/config', {...profile, credential: '   '})).json().error.field, 'credential');
+});
+
+test('OpenAI profiles run the CLI through the loopback adapter, which never sees the bridge token', async t => {
+  const started: AdapterOptions[] = []; const updates: unknown[] = []; let closed = 0;
+  const adapterStarter = async (options: AdapterOptions): Promise<ProtocolAdapter> => {
+    started.push(options);
+    return {url: 'http://127.0.0.1:45678', token: 'adapter-token-'.padEnd(40, 'x'), update: value => {updates.push(value);}, close: async () => {closed++;}};
+  };
+  const f = await fixture(t, {adapterStarter});
+  await f.request('PUT', '/v1/config', {...profile, protocol: 'openai-responses', authType: 'bearer'});
+  const id = await f.create();
+  assert.equal((await f.request('POST', '/v1/sessions/' + id + '/messages', {text: 'hi'})).statusCode, 200);
+  assert.equal(started.length, 1);
+  assert.deepEqual({protocol: started[0]!.protocol, baseUrl: started[0]!.baseUrl, credential: started[0]!.credential}, {protocol: 'openai-responses', baseUrl: 'https://relay.example.test', credential: 'relay-secret-credential'});
+  const env = f.queries[0]!.options.env!;
+  assert.equal(env.ANTHROPIC_BASE_URL, 'http://127.0.0.1:45678'); assert.equal(env.ANTHROPIC_API_KEY, 'adapter-token-'.padEnd(40, 'x'));
+  assert.equal(env.ANTHROPIC_AUTH_TOKEN, undefined);
+  assert.ok(!JSON.stringify(env).includes('relay-secret-credential'));
+  f.queries[0]!.query.end(); await until(() => f.store.get(id).status === 'idle');
+  await f.request('PUT', '/v1/config', {...profile, protocol: 'openai-chat', credential: 'rotated-credential'});
+  assert.deepEqual(updates.at(-1), {protocol: 'openai-chat', baseUrl: 'https://relay.example.test', credential: 'rotated-credential'});
+  await f.request('POST', '/v1/sessions/' + id + '/messages', {text: 'again'}); assert.equal(started.length, 1);
+  f.queries[1]!.query.end(); await until(() => f.store.get(id).status === 'idle');
+  await f.app.close(); assert.equal(closed, 1);
+});
+
+test('challenge proves token possession without authentication; tokens must be 24+ characters', async t => {
+  const f = await fixture(t);
+  const nonce = 'ab'.repeat(16);
+  const response = await f.app.inject({url: '/v1/challenge?nonce=' + nonce});
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.json().proof, createHmac('sha256', token).update('claude-code-go-health:' + nonce).digest('hex'));
+  assert.equal(response.json().proof, challengeProof(token, nonce)); assert.ok(!response.body.includes(token));
+  assert.equal((await f.app.inject({url: '/v1/challenge?nonce=short'})).statusCode, 400);
+  assert.equal((await f.app.inject({method: 'POST', url: '/v1/challenge?nonce=' + nonce})).statusCode, 401);
+  const health = await f.request('GET', '/v1/health');
+  assert.equal(health.json().version, BRIDGE_VERSION); assert.equal(health.json().capabilities.phone, false);
+  await assert.rejects(createBridge({token: 'x'.repeat(20), stateDir: join(f.dir, 'other')}), /24 characters/);
+});
+
+test('sessions auto-title from the first message, rename and delete with their executor', async t => {
+  const f = await fixture(t);
+  await f.request('PUT', '/v1/config', profile);
+  const id = await f.create();
+  assert.equal(f.store.get(id).title, ''); assert.equal(f.store.get(id).autoTitle, true);
+  await f.request('POST', '/v1/sessions/' + id + '/messages', {text: '  Fix the login crash on Android 14\nwith details'});
+  assert.equal(f.store.get(id).title, 'Fix the login crash on Android 14');
+  await f.request('POST', '/v1/sessions/' + id + '/messages', {text: 'second'});
+  assert.equal(f.store.get(id).title, 'Fix the login crash on Android 14');
+  assert.equal(titleFromMessage('x'.repeat(80)).length, 40);
+  const named = await f.create('desktop', 'Named');
+  assert.equal(f.store.get(named).title, 'Named'); assert.equal(f.store.get(named).autoTitle, undefined);
+  const renamed = await f.request('PATCH', '/v1/sessions/' + id, {title: '  Login crash  '});
+  assert.equal(renamed.statusCode, 200); assert.equal(renamed.json().title, 'Login crash');
+  assert.equal((await f.request('PATCH', '/v1/sessions/' + id, {title: ' '})).json().error.field, 'title');
+  const deleted = await f.request('DELETE', '/v1/sessions/' + id);
+  assert.equal(deleted.statusCode, 200, deleted.body);
+  assert.equal((await f.request('GET', '/v1/sessions/' + id)).statusCode, 404);
+  assert.deepEqual(f.store.list().map(s => s.id), [named]);
+  f.store.flush();
+  const reloaded = JSON.parse(await readFile(join(f.dir, 'state', 'sessions.json'), 'utf8')) as {id: string}[];
+  assert.deepEqual(reloaded.map(s => s.id), [named]);
+});
+
+test('store batches writes, compacts by appending and recovers stale or reused-PID locks', async t => {
+  const dir = await tempDir(t); const redactor = new Redactor();
+  let store = new SessionStore(dir, redactor, 4, {flushIntervalMs: 60_000});
+  const s = store.create(dir, 'desktop'); store.flush();
+  const path = join(dir, 'events', s.id + '.jsonl');
+  const before = await readFile(path, 'utf8');
+  for (let i = 0; i < 20; i++) store.append(s.id, 'text_delta', {text: String(i)});
+  assert.equal(await readFile(path, 'utf8'), before, 'appends are batched until flush');
+  store.close();
+  const lines = (await readFile(path, 'utf8')).trim().split('\n');
+  assert.ok(lines.length <= 4 * 2 + 64); assert.equal(JSON.parse(lines.at(-1)!).payload.text, '19');
+  // A crashed bridge leaves its lock: an empty file, PID 0 or our own reused PID must not block forever.
+  for (const content of ['', '0', 'garbage', String(process.pid), '999999999']) {
+    await writeFile(join(dir, 'bridge.lock'), content);
+    store = new SessionStore(dir, redactor, 4);
+    assert.equal(store.replay(s.id).latestSeq, 21); store.close();
+  }
+  store = new SessionStore(dir, redactor, 4);
+  assert.throws(() => new SessionStore(dir, redactor, 4), /Another bridge/);
+  store.close();
+});
+
+test('CLI uses --session-id until a turn is submitted, retries a failed resume and seeds first-run config', async t => {
+  const configDir = await tempDir(t);
+  const f = await fixture(t, {}, {CLAUDE_CONFIG_DIR: configDir});
+  await f.request('PUT', '/v1/config', profile);
+  const id = await f.create('cli');
+  await f.executor.terminal(id);
+  const claudeId = f.store.get(id).claudeSessionId!;
+  assert.deepEqual(f.spawns[0]!.args.slice(0, 2), ['--session-id', claudeId]);
+  assert.ok(!f.spawns[0]!.args.includes('--mcp-config'), 'phone MCP is not registered without an RPC token');
+  assert.equal(f.store.get(id).claudeSessionConfirmed, false);
+  const seeded = JSON.parse(await readFile(join(configDir, '.claude.json'), 'utf8'));
+  assert.equal(seeded.hasCompletedOnboarding, true); assert.ok(seeded.theme);
+  assert.deepEqual(seeded.customApiKeyResponses.approved, ['relay-secret-credential'.slice(-20)]);
+  assert.equal(seeded.projects[f.store.get(id).cwd].hasTrustDialogAccepted, true);
+  // Leaving before the first turn: reopening must not --resume a transcript that was never written.
+  await f.executor.interrupt(id); await f.executor.terminal(id);
+  assert.deepEqual(f.spawns[1]!.args.slice(0, 2), ['--session-id', claudeId]);
+  const handle = await f.executor.terminal(id); handle.write('hello\r');
+  assert.equal(f.store.get(id).claudeSessionConfirmed, true);
+  await f.executor.interrupt(id); await f.executor.terminal(id);
+  assert.deepEqual(f.spawns[2]!.args.slice(0, 2), ['--resume', claudeId]);
+  // The transcript is missing after all: the CLI exits at once and is relaunched with --session-id.
+  f.spawns[2]!.pty.exit(1);
+  await until(() => f.spawns.length === 4);
+  assert.deepEqual(f.spawns[3]!.args.slice(0, 2), ['--session-id', claudeId]);
+  assert.equal(f.store.get(id).status, 'running');
+  const retried = await f.executor.terminal(id); retried.write('x'); assert.deepEqual(f.spawns[3]!.pty.inputs, ['x']);
+  await f.executor.interrupt(id);
+  const preserved = JSON.parse(await readFile(join(configDir, '.claude.json'), 'utf8'));
+  assert.equal(preserved.customApiKeyResponses.approved.length, 1);
+});
+
+test('terminal output is coalesced and concurrent terminal attaches share one start', async t => {
+  const f = await fixture(t, {}, {});
+  await f.request('PUT', '/v1/config', profile);
+  const id = await f.create('cli');
+  const [a, b] = await Promise.all([f.executor.terminal(id), f.executor.terminal(id)]);
+  assert.equal(a, b); assert.equal(f.spawns.length, 1);
+  for (const part of ['a', 'b', 'c']) f.spawns[0]!.pty.output(part);
+  await until(() => f.store.replay(id).events.some(e => e.type === 'terminal_output'));
+  assert.deepEqual(f.store.replay(id).events.filter(e => e.type === 'terminal_output').map(e => e.payload.data), ['abc']);
+  await f.executor.interrupt(id);
+});
+
+test('idle CLIs stop after detaching and the CLI cap stops the longest-idle one first', async t => {
+  const f = await fixture(t, {cliIdleMs: 30, maxCli: 2});
+  await f.request('PUT', '/v1/config', profile);
+  const first = await f.create('cli'), second = await f.create('cli'), third = await f.create('cli');
+  const detachFirst = f.executor.attach(first); await f.executor.terminal(first);
+  const detachSecond = f.executor.attach(second); await f.executor.terminal(second);
+  detachFirst();
+  await until(() => f.store.get(first).status === 'idle');
+  assert.ok(f.store.replay(first).events.some(e => e.payload.idleStop === true));
+  await f.executor.terminal(first); f.executor.attach(first);
+  // Both running CLIs are attached, so a third cannot start.
+  await assert.rejects(f.executor.terminal(third), /Too many terminals/);
+  detachSecond(); f.executor.attach(third);
+  await f.executor.terminal(third);
+  assert.equal(f.store.get(second).status, 'idle'); assert.equal(f.store.get(third).status, 'running');
+  await f.executor.close();
+});
+
+test('config manager seeds nothing without an isolated CLAUDE_CONFIG_DIR', async t => {
+  const dir = await tempDir(t);
+  const config = new ConfigManager(join(dir, 'state'), new Redactor(), {HOME: dir});
+  config.update({...profile});
+  config.seedCliConfig(dir, config.executionEnv());
+  await assert.rejects(readFile(join(dir, '.claude.json'), 'utf8'), /ENOENT/);
+});
