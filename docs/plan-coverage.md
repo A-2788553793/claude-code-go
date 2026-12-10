@@ -1,11 +1,11 @@
-# 附件方案对照：0.1.0 开发 MVP
+# 附件方案对照：0.2.0 独立运行开发版
 
 本工程是按附件分层独立实现的源码版本。**源码已实现、自动测试通过、可安装 APK、真机通过**是四种不同状态，本表不将它们混为一谈。
 
 | 原方案阶段 | 本版已有实现 | 仍需补齐的发布验收 |
 | --- | --- | --- |
 | Phase 0：官方核心/中转 | 锁定官方 CLI 与 SDK；真实 ARM64 CLI、PTY、SDK 启动；CLI stream-json / SDK / Bridge 三条合成 SSE 路径；真实中转探针 | 使用者中转的交互式 CLI、工具/图片、长请求、取消、错误映射与模型名称实测 |
-| Phase 1：CLI 底座 | xterm.dart 终端、真实 node-pty、WS 输入/resize、快捷键；配置档；前台运行时服务可启动已有 Node 或 PRoot 环境 | 一键分发 PRoot/Ubuntu/Node；APK 与实际 ABI/后台寿命/系统回收测试 |
+| Phase 1：CLI 底座 | xterm.dart 终端、真实 node-pty、WS 输入/resize、快捷键；配置档；APK内置独立 PRoot/Ubuntu/Node/Claude/Bridge，离线安装、校验/取消/重试、内部令牌、前台自动启动与鉴权健康检查 | ARM64实体设备/OEM验收、长时后台寿命、系统回收；Android模拟器结果与APK证据单列于验收记录 |
 | Phase 2：Desktop/切换 | 图形对话、Markdown/代码/Diff/工具/提问卡；SDK 审批/取消；持久事件回放；停止后恢复、单执行租约 | 官方真实历史在 Desktop/CLI 交替后的完整一致性、异常退出和跨设备状态；目前以注入测试和合成 API 验证为主 |
 | Phase 3：普通手机 | 独立官方 MCP stdio 服务；Kotlin 无障碍树/代际节点/手势/输入/按键/应用启动；API30+ 截图转 MCP image | Android 真机观察→动作→再观察、中文输入/OEM；API26–29 MediaProjection、专用 IME 延后 |
 | Phase 4：Shizuku | 真实 API + UserService + Binder/AIDL；身份/连接状态、限时/限输出 shell | 真机授予/撤销/服务死亡/系统版本与 OEM 差异 |

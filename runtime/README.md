@@ -89,6 +89,16 @@ all source downloads have fixed public URLs and checked cryptographic digests.
 The configured API35 x86_64 emulator instrumentation exercises notification-action
 cancellation and retry, offline install/idempotent reinstall, workspace retention,
 Bridge health and wrong-token rejection, Activity recreation, Claude --version, and
-the bundled Node/PTY/Bridge/SDK fixture. It does not exercise low-storage failure
-or real accessibility/phone actions; those remain device acceptance items. Host
+the bundled Node/PTY/Bridge/SDK fixture. It also requires the authenticated Bridge
+to be unreachable after service shutdown and checks same-port RPC restart. The
+pinned Termux PRoot ignores SIGTERM by default; our native build adds SIGTERM to
+its existing fatal-signal tracee cleanup with a precise, idempotent source patch
+that fails on upstream drift. This matches Android Process.destroy without
+relying on PID reflection or newer Android APIs. The build also reuses PRoot's
+existing legacy rename-to-renameat fallback when the kernel reports ENOSYS without
+a SIGSYS signal; other errors and renameat itself remain unchanged. A seven-case
+rename probe runs in the bound workspace before Bridge starts, covering replacement,
+relative paths, preserved error behavior, symlinks and the current directory.
+It does not exercise low-storage
+failure or real accessibility/phone actions; those remain device acceptance items. Host
 checks do not replace Android runtime testing.

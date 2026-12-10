@@ -9,10 +9,14 @@ Ubuntu 24.04 / Android proot，Linux ARM64，Node 24.22.1、pnpm 10.33.1、Java 
 ## 0.2.0 当前源码验证
 
 - Flutter 3.50.2 / Dart 3.14.2：`flutter analyze --no-pub` 0 issues；完整Flutter测试59/59通过；29个Dart文件format检查0变化。
-- Bridge/Phone MCP：TypeScript typecheck与build通过；Bridge 12/12、Phone MCP 5/5。
-- Python运行时构建/源码包：runtime构建测试7/7、源码包测试7/7。ARM64离线归档manifest/哈希验证通过，6,447项、660,751,528 regular bytes。
+- Bridge/Phone MCP：TypeScript typecheck与build通过；Bridge 14/14、Phone MCP 5/5；新增0600原子替换、旧临时符号链接不跟随、写入失败回滚及清理测试。
+- Python运行时构建/源码包：runtime构建与APK资源验包测试21/21；源码包测试8/8（包括新旧运行时缓存目录排除）。ARM64 CI离线归档已通过manifest/哈希验证，上一已下载候选压缩资源271,474,247字节，regular文件逻辑总字节660,857,091（包含更新后的PRoot重建配方）。
 - ARM64 Linux宿主真实执行打包Node 24.22.1、Claude CLI 2.1.337、node-pty、Bridge鉴权及Agent SDK合成请求；完整smoke报告ok、PTY、Bridge健康与鉴权、SDK标志均true，fixtureRequests=1。这不是Android执行证据。
-- 本次最后修改包含Android PRoot子进程回收、Phone RPC随服务停止释放、安装通知取消竞态及API35 instrumentation断言；这些Android改动尚待GitHub CI编译并在x86_64模拟器执行。当前未生成0.2.0 APK，未做真机验收。
+- Android ARM64 APK已在[上一轮CI 48412913341](https://github.com/A-2788553793/claude-code-go/actions/runs/48412913341)完成构建、资源校验、稳定签名指纹门禁与32个Gradle JVM单测；这轮x86_64端到端测试在启动前端口预探测失败，整体结果为失败，不将其计作完整验收。
+- [CI 48473466364](https://github.com/A-2788553793/claude-code-go/actions/runs/48473466364)已实际通过离线安装、取消/重试、重装保留工作区、Node/Bridge鉴权健康检查、Phone RPC鉴权、Activity重建和官方Claude版本检查，但停止后Bridge仍存活，整轮仪表失败。根因是固定PRoot默认忽略SIGTERM；构建配方现以精确、幂等且检测源码漂移的补丁，将SIGTERM接入既有tracee清理路径，并允许后台工作线程完成有界清理。
+- [CI 48476816570](https://github.com/A-2788553793/claude-code-go/actions/runs/48476816570)（应用提交0d2bc56）已通过Android15/x86_64的停止后Bridge不可达和Phone RPC同端口立即重启，随后在真实SDK链的配置保存步骤收到HTTP500，整体仍失败。同一候选APK的原样ARM64 Node/CLI/PTY/Bridge/SDK在隔离Linux宿主复现完整成功，因此不把宿主通过计作Android通过。
+- [CI 48480242777](https://github.com/A-2788553793/claude-code-go/actions/runs/48480242777)（应用提交928c849）提供了具体错误：配置保存为 `CONFIG_WRITE_FAILED (ENOSYS)`，独立探针为 `chmod=OK, rename=ENOSYS`，该轮整体失败。
+- [当前候选CI 48486262932](https://github.com/A-2788553793/claude-code-go/actions/runs/48486262932)（应用提交4bcf436）为legacy rename直接返回ENOSYS增加已有renameat回退，保留其他错误和原子性。补丁幂等/漂移检查及实际C分支编译通过；新增7项真实重命名专项，先于Bridge启动在绑定工作区执行。本地7项通过，Android最终结果仍待回收，未做实体ARM64手机验收。
 
 ## 0.1.x 历史发布证据
 
@@ -61,5 +65,5 @@ BRIDGE_TOKEN=diagnostic-token-at-least-24-chars pnpm run doctor
 - 真实中转的 API Key/Bearer、工具调用、取消和限流行为。使用 scripts/probe-relay.mjs 显式运行，不自动读取其他应用配置。
 - 真机无障碍服务开启/关闭、节点过期、截图窗口限制，以及 Root/Shizuku 授予、撤销、服务死亡与超时。
 - 真 CLI 交互和 Desktop/CLI 来回切换后的实际历史连续性。单租约和 UUID 保持已有注入测试，不能等同于官方跨模式真会话落盘验证。CLI 仅分配 UUID 而未保存历史时会明确报告恢复错误并保留 ID。
-- Android 8–10 MediaProjection、专用 IME、chroot helper、SQLite 迁移、Release 签名及长时后台功耗仍待后续；0.2.0完整APK的离线 PRoot/rootfs 安装与自动启动由当前CI待验。
+- Android 8–10 MediaProjection、专用 IME、chroot helper、SQLite迁移、商店Release签名及长时后台功耗仍待后续；0.2.0完整APK的离线 PRoot/rootfs 安装、取消/重试与自动启动由当前Android15模拟器执行验收。
 - 真实模型中转、手机权限、Android 8–10截图与实体设备OEM行为尚未验收。源码包包含可复现构建脚本，不含已构建Linux镜像或官方二进制；完整APK由CI生成。
