@@ -43,7 +43,8 @@ object NativeHub {
             if (it.port == port && phoneToken != null && RpcPolicy.secureEquals(phoneToken!!, token)) return mapOf("port" to it.port)
             throw NativeFailure("rpc_running", "Stop the existing RPC instance before replacing its token or port")
         }
-        val server = LoopbackRpcServer(token, port, standaloneExecutor())
+        // Each RPC lifecycle gets its own executor and therefore a fresh call ledger.
+        val server = LoopbackRpcServer(token, port, PhoneExecutor(app))
         server.start(); rpc = server; phoneToken = token
         emit("phone_rpc", mapOf("running" to true, "port" to port))
         return mapOf("port" to port)

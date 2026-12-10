@@ -1,9 +1,29 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("dev.flutter.flutter-gradle-plugin")
 }
 val stableDebugKeystorePath = System.getenv("CCG_DEBUG_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+
+// Release signing: android/key.properties (git-ignored; storeFile, storePassword, keyAlias,
+// keyPassword) or the CCG_RELEASE_STORE_FILE / CCG_RELEASE_STORE_PASSWORD /
+// CCG_RELEASE_KEY_ALIAS / CCG_RELEASE_KEY_PASSWORD environment variables. Never commit secrets.
+val releaseKeyProperties = Properties().apply {
+    val file = rootProject.file("key.properties")
+    if (file.isFile) file.inputStream().use { load(it) }
+}
+fun releaseSigningValue(property: String, env: String): String? =
+    (releaseKeyProperties.getProperty(property) ?: System.getenv(env))?.takeIf { it.isNotBlank() }
+val releaseStoreFile = releaseSigningValue("storeFile", "CCG_RELEASE_STORE_FILE")
+val releaseStorePassword = releaseSigningValue("storePassword", "CCG_RELEASE_STORE_PASSWORD")
+val releaseKeyAlias = releaseSigningValue("keyAlias", "CCG_RELEASE_KEY_ALIAS")
+val releaseKeyPassword = releaseSigningValue("keyPassword", "CCG_RELEASE_KEY_PASSWORD")
+val releaseSigningConfigured = listOf(releaseStoreFile, releaseStorePassword, releaseKeyAlias, releaseKeyPassword).all { it != null }
+if (!releaseSigningConfigured) {
+    logger.warn("claude-code-go: release signing is not configured (android/key.properties or CCG_RELEASE_* env vars); release builds keep the default signing behavior and must not be distributed.")
+}
 android {
     namespace = "dev.claudecodego"
     compileSdk = maxOf(36, flutter.compileSdkVersion)
@@ -21,13 +41,22 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     buildFeatures { aidl = true }
-    if (stableDebugKeystorePath != null) {
-        signingConfigs {
+    signingConfigs {
+        if (stableDebugKeystorePath != null) {
             create("ccgStableDebug") {
                 storeFile = file(stableDebugKeystorePath)
                 storePassword = "android"
                 keyAlias = "androiddebugkey"
                 keyPassword = "android"
+            }
+        }
+        if (releaseSigningConfigured) {
+            create("ccgRelease") {
+                // Relative paths resolve against android/, where key.properties lives.
+                storeFile = rootProject.file(releaseStoreFile!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
             }
         }
     }
@@ -38,7 +67,7 @@ android {
             }
         }
         getByName("release") {
-            // Supply a release keystore before distribution; do not ship debug signing.
+            if (releaseSigningConfigured) signingConfig = signingConfigs.getByName("ccgRelease")
             isMinifyEnabled = false
             isShrinkResources = false
         }

@@ -6,11 +6,22 @@ import android.os.StatFs
 import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
+/**
+ * Disk work (initial state load, state persistence, old-version cleanup) runs on a private
+ * background thread; Android's main thread only reads in-memory state.
+ */
 class RuntimeInstaller(private val context: Context) {
-    val store = ManagedRuntimeStore(File(context.filesDir, "managed-runtime"))
-    private val stateFile = File(store.base, "bootstrap-state.json")
+    val store: ManagedRuntimeStore by lazy { ManagedRuntimeStore(File(context.filesDir, "managed-runtime")) }
+    private val stateFile by lazy { File(store.base, "bootstrap-state.json") }
+    private val io = Executors.newSingleThreadExecutor { task -> Thread(task, "runtime-installer-io").apply { isDaemon = true } }
+    private val loaded = CountDownLatch(1)
+    /** Serializes version commits with pruning so a just-committed version is never removed. */
+    private val versionsLock = Any()
     private val cancelled = AtomicBoolean(false)
     @Volatile private var installing = false
     @Volatile private var generation = 0L
@@ -18,6 +29,17 @@ class RuntimeInstaller(private val context: Context) {
     @Volatile private var state = BootstrapState()
     @Volatile private var manifest: BootstrapManifest? = null
     init {
+        io.execute {
+            try { load() } finally { loaded.countDown() }
+            if (state.state == "ready") pruneInactiveVersions()
+        }
+    }
+    /** Bounded wait for the background load; callers then see either the loaded or the default state. */
+    private fun awaitLoaded() {
+        if (loaded.count == 0L) return
+        try { loaded.await(5, TimeUnit.SECONDS) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
+    }
+    private fun load() {
         val interrupted = store.staging.listFiles().orEmpty().isNotEmpty()
         try {
             val m = readManifest(); manifest = m
@@ -29,13 +51,14 @@ class RuntimeInstaller(private val context: Context) {
         } catch (e: Exception) { state = BootstrapState("error", "manifest", "Bundled runtime manifest is missing or invalid", errorCode = (e as? NativeFailure)?.code ?: "asset_missing") }
     }
     private fun readManifest(): BootstrapManifest = context.assets.open("bootstrap/manifest.json").bufferedReader().use { BootstrapManifest.parse(it.readText()) }
-    fun status(): Map<String, Any?> = state.toMap() + mapOf(
+    fun status(): Map<String, Any?> = awaitLoaded().let { state.toMap() } + mapOf(
         "archiveBytes" to manifest?.bytes, "unpackedBytes" to manifest?.unpackedBytes,
         "availableBytes" to (state.availableBytes ?: runCatching { StatFs(store.base.path).availableBytes }.getOrNull()),
         "requiredBytes" to manifest?.let { it.bytes + it.unpackedBytes + maxOf(64L shl 20, it.unpackedBytes / 10) }
     )
     fun isInstalling(): Boolean = installing
     @Synchronized fun begin(): Map<String, Any?> {
+        awaitLoaded()
         if (installing) return status()
         generation++; cancelled.set(false); installing = true
         publish(BootstrapState("checking", "manifest", "Checking offline runtime package", totalBytes = manifest?.bytes ?: 0))
@@ -51,13 +74,28 @@ class RuntimeInstaller(private val context: Context) {
         publish(BootstrapState("error", "service", "Installation service did not start", errorCode = "service_start_failed"))
     }
     private fun checkCancelled() { if (cancelled.get() || Thread.currentThread().isInterrupted) throw NativeFailure("install_cancelled", "Runtime installation cancelled") }
+    /**
+     * Every update reaches the UI; the state file is only rewritten (off the caller's thread)
+     * when the state or phase changes, not for each progress tick.
+     */
     private fun publish(next: BootstrapState) {
+        val previous = state
         state = next
-        try { ManagedRuntimeStore.atomicWrite(stateFile, JSONObject(next.toMap()).toString()) } catch (_: Exception) { /* progress persistence is best effort; commit is not */ }
+        if (previous.state != next.state || previous.phase != next.phase) {
+            val content = JSONObject(next.toMap()).toString()
+            try { io.execute { try { ManagedRuntimeStore.atomicWrite(stateFile, content) } catch (_: Exception) { /* progress persistence is best effort; commit is not */ } } }
+            catch (_: Exception) { /* executor unavailable: persistence is best effort */ }
+        }
         NativeHub.emit("bootstrap", status())
+    }
+    /** Removes superseded runtime versions, never the active one and never while a runtime is active. */
+    private fun pruneInactiveVersions() {
+        if (RuntimeService.isActive()) return
+        try { synchronized(versionsLock) { store.pruneInactiveVersions() } } catch (_: Exception) { /* retried on next start */ }
     }
     fun prepareDns(root: File): RuntimeDns.Config = RuntimeDns.prepare(context, root, store.home)
     fun installed(): Pair<BootstrapManifest, File> {
+        awaitLoaded()
         val m = manifest ?: readManifest().also { manifest = it }
         val root = store.current(m) ?: throw NativeFailure("runtime_missing", "Install the bundled runtime first")
         validateNative(m)
@@ -74,6 +112,7 @@ class RuntimeInstaller(private val context: Context) {
     }
     fun perform() {
         var stage: File? = null
+        awaitLoaded()
         try {
             checkCancelled()
             store.recoverStaging()
@@ -117,8 +156,10 @@ class RuntimeInstaller(private val context: Context) {
             // Ensure private bind mount targets exist without following archive links.
             for (dir in listOf("claude-code-go", "workspace", "dev", "proc", "sys", "tmp")) RuntimeArchive.ensureParents(root.toPath(), root.toPath().resolve(dir))
             checkCancelled(); FilesSupport.deleteArchive(archive)
-            synchronized(this) { checkCancelled(); store.commit(stage!!, m); stage = null }
+            synchronized(this) { checkCancelled(); synchronized(versionsLock) { store.commit(stage!!, m) }; stage = null }
             publish(BootstrapState("ready", "complete", "Offline runtime is ready", 1.0, m.bytes, m.bytes, installedVersion = m.runtimeVersion, availableBytes = StatFs(store.base.path).availableBytes))
+            // The upgrade is committed; reclaim space from superseded versions in the background.
+            try { io.execute { pruneInactiveVersions() } } catch (_: Exception) { /* next start prunes */ }
         } catch (e: Exception) {
             stage?.let { runCatching { RuntimeArchive.removeTree(it.toPath()) } }
             stage = null

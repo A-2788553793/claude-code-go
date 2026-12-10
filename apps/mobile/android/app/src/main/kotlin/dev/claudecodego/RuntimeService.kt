@@ -33,7 +33,7 @@ class RuntimeService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     override fun onCreate() {
         super.onCreate(); serviceActive = true; NativeHub.initialize(applicationContext)
-        RuntimeNotification.foreground(this, 101, "Starting local runtime", "Stop", Intent(this, RuntimeService::class.java).setAction("stop"))
+        RuntimeNotification.foreground(this, 101, NativeStrings.get(this, NativeStrings.RUNTIME_STARTING), NativeStrings.get(this, NativeStrings.STOP), Intent(this, RuntimeService::class.java).setAction("stop"))
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "stop") { stopSelf(); return START_NOT_STICKY }
@@ -53,7 +53,12 @@ class RuntimeService : Service() {
                 val builder = config.builder(cacheDir.path, NativeHub.runtimePhoneToken(), NativeHub.rpc?.port ?: 8766)
                 val log = RuntimeDiagnostics(builder.environment().filterKeys { Regex("(?i)token|key|secret|password").containsMatchIn(it) }.values.toList())
                 diagnostics = log
-                val child = builder.start(); process = child
+                // A stop followed by a start must not overlap the old Bridge: wait (bounded) for it to exit.
+                awaitPreviousExit()
+                if (stopping) return@execute
+                // Never let another listener answer for the Bridge: the port must be free before launch.
+                RuntimeHealth.requireFreePort(config.port)
+                val child = builder.start(); process = child; lastProcess = child
                 if (stopping) { terminateRuntimeProcess(child); return@execute }
                 drain = Thread({ log.drain(child.inputStream) }, "runtime-output").apply { isDaemon = true; start() }
                 wakeLock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "claudecodego:runtime").apply { setReferenceCounted(false); acquire(60 * 60 * 1000L) }
@@ -72,17 +77,35 @@ class RuntimeService : Service() {
                 }
                 if (!healthy) throw NativeFailure("health_timeout", "Authenticated Bridge health did not become ready within 60 seconds")
                 update(true, "running", "Authenticated Bridge is ready" + (networkWarning?.let { "; " + it } ?: ""), true)
-                RuntimeNotification.foreground(this, 101, "Local Bridge is ready", "Stop", Intent(this, RuntimeService::class.java).setAction("stop"))
+                RuntimeNotification.foreground(this, 101, NativeStrings.get(this, NativeStrings.RUNTIME_RUNNING), NativeStrings.get(this, NativeStrings.STOP), Intent(this, RuntimeService::class.java).setAction("stop"))
                 val code = child.waitFor(); drain.join(1000)
                 if (!stopping) update(false, "exited", "Runtime process exited ($code)", diagnostic = diagnostics.snapshot())
             } catch (e: Exception) {
                 if (!stopping) update(false, "error", (e as? NativeFailure)?.message ?: "Runtime launch failed; check packaged ABI and executables", diagnostic = diagnostics?.snapshot(), code = (e as? NativeFailure)?.code ?: "launch_failed")
             } finally {
                 process?.let(::terminateRuntimeProcess); process = null
-                drain?.join(1000); releaseWakeLock(); stopSelf()
+                drain?.join(1000); releaseWakeLock()
+                // After onDestroy a newer service instance may already be starting; do not stop it.
+                if (!stopping) stopSelf()
             }
         }
         return START_NOT_STICKY
+    }
+    /** Runs on the service worker, never the main thread. */
+    private fun awaitPreviousExit() {
+        val previous = lastProcess ?: return
+        if (!previous.isAlive) { lastProcess = null; return }
+        update(false, "starting", "Waiting for the previous runtime to exit")
+        try {
+            if (!previous.waitFor(PREVIOUS_EXIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                previous.destroyForcibly()
+                if (!previous.waitFor(3, TimeUnit.SECONDS)) throw NativeFailure("runtime_stopping", "Previous runtime did not exit in time; try starting again shortly")
+            }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw NativeFailure("runtime_stopping", "Interrupted while waiting for the previous runtime to exit")
+        }
+        if (lastProcess === previous) lastProcess = null
     }
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onDestroy() {
@@ -106,6 +129,15 @@ class RuntimeService : Service() {
         @Volatile private var errorCode: String? = null
         @Volatile private var networkWarning: String? = null
         private var launchFingerprint: String? = null
+        /** Most recent Bridge process, kept across service instances so a restart can await its exit. */
+        @Volatile private var lastProcess: Process? = null
+        private const val PREVIOUS_EXIT_TIMEOUT_SECONDS = 8L
+        /** True while a runtime service exists or a launch/stop is in flight. */
+        fun isActive(): Boolean = serviceActive || state in setOf("starting", "running", "stopping")
+        /** Called when the user requests a stop so an immediate start reports runtime_stopping instead of the old status. */
+        @Synchronized fun markStopping() {
+            if (serviceActive && (state == "running" || state == "starting")) update(false, "stopping", "Stopping local runtime")
+        }
         @Synchronized private fun releaseLaunch() { serviceActive = false; launchFingerprint = null }
         @Synchronized private fun update(active: Boolean, next: String, info: String, ready: Boolean = false, diagnostic: String? = null, code: String? = null) {
             running = active; healthy = ready; state = next; message = info; this.diagnostic = diagnostic; errorCode = code
@@ -121,8 +153,8 @@ class RuntimeService : Service() {
                 throw NativeFailure("runtime_conflict", "Existing runtime uses a different configuration or token")
             }
             if (serviceActive || state == "stopping") throw NativeFailure("runtime_stopping", "Previous runtime is still stopping")
-            // This entry point runs on Android's main thread: never connect-probe here.
-            // The child's actual bind and worker-thread authenticated health are authoritative.
+            // Never connect-probe here: the service worker checks the port is free, waits for any
+            // previous process to exit, and verifies Bridge health by challenge-response.
             if (phoneToken != null) {
                 if (phonePort == config.port) throw NativeFailure("invalid_port", "Bridge and phone RPC require distinct ports")
                 NativeHub.startRpc(phoneToken, phonePort)

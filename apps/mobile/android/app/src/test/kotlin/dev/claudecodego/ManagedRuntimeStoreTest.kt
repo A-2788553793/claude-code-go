@@ -33,4 +33,23 @@ class ManagedRuntimeStoreTest {
         File(root, "opt/node").delete()
         assertNull(store.current(m))
     }
+    @Test fun pruneRemovesOnlyInactiveInstallerVersions() {
+        // removeTree sets POSIX modes (always available on Android); skip on non-POSIX dev hosts.
+        org.junit.Assume.assumeTrue(java.nio.file.FileSystems.getDefault().supportedFileAttributeViews().contains("posix"))
+        val store = ManagedRuntimeStore(File(temp.root, "managed-runtime"))
+        val oldRoot = store.commit(stage(store), manifest())
+        val m = manifest("b".repeat(64)); val root = store.commit(stage(store), m)
+        val foreign = File(store.versions, "not-a-runtime").apply { mkdirs() }
+        assertEquals(1, store.pruneInactiveVersions())
+        assertFalse(oldRoot.parentFile!!.exists()); assertTrue(foreign.exists())
+        assertEquals(root, store.current(m))
+        assertEquals(0, store.pruneInactiveVersions())
+    }
+    @Test fun pruneKeepsEverythingWithoutValidActivePointer() {
+        val store = ManagedRuntimeStore(File(temp.root, "managed-runtime"))
+        val first = store.commit(stage(store), manifest())
+        File(store.base, "active.json").delete()
+        assertEquals(0, store.pruneInactiveVersions())
+        assertTrue(first.exists())
+    }
 }

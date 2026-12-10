@@ -14,7 +14,7 @@ class RuntimeInstallService : Service() {
     @Volatile private var cancelStartId = 0
     override fun onCreate() {
         super.onCreate(); active = true; NativeHub.initialize(applicationContext)
-        RuntimeNotification.foreground(this, 102, "Installing offline runtime", "Cancel", Intent(this, RuntimeInstallService::class.java).setAction("cancel"))
+        RuntimeNotification.foreground(this, 102, NativeStrings.get(this, NativeStrings.INSTALLING), NativeStrings.get(this, NativeStrings.CANCEL), Intent(this, RuntimeInstallService::class.java).setAction("cancel"))
         wakeLock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "claudecodego:install").apply {
             setReferenceCounted(false); acquire(30 * 60 * 1000L)
         }

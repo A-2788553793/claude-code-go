@@ -21,12 +21,19 @@ import java.util.concurrent.TimeUnit
 class PhoneAccessibilityService : AccessibilityService() {
     private val namespace = UUID.randomUUID().toString().take(8)
     private var generation = 0L
-    private val nodes = mutableMapOf<String, AccessibilityNodeInfo>()
+    /**
+     * Node references from the most recent tree dump (main thread only). They survive ordinary UI
+     * events such as animations: each use refreshes the node and, when the live node is gone,
+     * re-resolves it in the active window by the identity recorded at dump time.
+     */
+    private val nodes = mutableMapOf<String, NodeRef>()
+    private class NodeRef(var node: AccessibilityNodeInfo?, val descriptor: NodeDescriptor)
     override fun onServiceConnected() { current = this; NativeHub.initialize(applicationContext); NativeHub.emit("capabilities", NativeHub.capabilities()) }
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) { invalidate() }
-    override fun onInterrupt() { invalidate() }
+    // Node IDs stay valid until the next tree dump; resolve() checks them on every use.
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) { }
+    override fun onInterrupt() { }
     override fun onDestroy() { current = null; invalidate(); NativeHub.emit("capabilities", NativeHub.capabilities()); super.onDestroy() }
-    @Suppress("DEPRECATION") private fun invalidate() { generation++; nodes.values.forEach { it.recycle() }; nodes.clear() }
+    @Suppress("DEPRECATION") private fun invalidate() { generation++; nodes.values.forEach { it.node?.recycle() }; nodes.clear() }
     fun execute(method: String, params: JSONObject): JSONObject = when(method) {
         "phone_ui_tree" -> NativeHub.onMain { tree() }
         "phone_tap" -> tap(params)
@@ -43,8 +50,8 @@ class PhoneAccessibilityService : AccessibilityService() {
         fun visit(node: AccessibilityNodeInfo, parent: String?, depth: Int) {
             if (output.length() >= 1200 || depth > 40) { node.recycle(); return }
             val id = "$namespace:$generation:${output.length()}"
-            nodes[id] = node
             val rect = Rect(); node.getBoundsInScreen(rect)
+            nodes[id] = NodeRef(node, NodeDescriptor.of(node, rect))
             val row = JSONObject().put("nodeId", id).put("parentId", parent ?: JSONObject.NULL)
                 .put("className", node.className?.toString() ?: "").put("packageName", node.packageName?.toString() ?: "")
                 .put("viewId", node.viewIdResourceName ?: "").put("text", if (node.isPassword) "" else node.text?.toString()?.take(2048) ?: "")
@@ -57,17 +64,61 @@ class PhoneAccessibilityService : AccessibilityService() {
         visit(root, null, 0)
         return JSONObject().put("generation", "$namespace:$generation").put("nodes", output).put("truncated", output.length() >= 1200)
     }
-    private fun node(id: String): AccessibilityNodeInfo = nodes[id]?.takeIf { it.refresh() }
-        ?: throw NativeFailure("stale_node", "Read a new UI tree before using this node ID")
+    private fun staleNode(): Nothing = throw NativeFailure("stale_node", "Node is no longer on screen; read a new UI tree")
+    /** Main thread. Live node for [id] and how it was found ("direct" or "reresolved"). */
+    private fun resolve(id: String): Pair<AccessibilityNodeInfo, String> {
+        val ref = nodes[id] ?: throw NativeFailure("stale_node", "Read a new UI tree before using this node ID")
+        ref.node?.let { live ->
+            // A refreshed node can be a recycled view now showing other content: re-check identity.
+            if (live.refresh()) { val rect = Rect(); live.getBoundsInScreen(rect); if (ref.descriptor.score(live, rect) > 0) return live to "direct" }
+        }
+        val found = findByDescriptor(ref.descriptor) ?: staleNode()
+        @Suppress("DEPRECATION") ref.node?.recycle()
+        ref.node = found
+        return found to "reresolved"
+    }
+    private fun node(id: String): AccessibilityNodeInfo = resolve(id).first
+    /** Bounded walk of the active window for the best unambiguous descriptor match. */
+    @Suppress("DEPRECATION") private fun findByDescriptor(descriptor: NodeDescriptor): AccessibilityNodeInfo? {
+        val root = rootInActiveWindow ?: return null
+        var best: AccessibilityNodeInfo? = null; var bestScore = 0; var visited = 0
+        val pending = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>(); pending.addLast(root to 0)
+        while (pending.isNotEmpty()) {
+            val (candidate, depth) = pending.removeFirst()
+            visited++
+            if (visited <= 2000 && depth < 40) for (i in 0 until candidate.childCount.coerceAtMost(200)) candidate.getChild(i)?.let { pending.addLast(it to depth + 1) }
+            val rect = Rect(); candidate.getBoundsInScreen(rect)
+            val score = descriptor.score(candidate, rect)
+            if (score > bestScore) { best?.recycle(); best = candidate; bestScore = score } else candidate.recycle()
+        }
+        return best
+    }
     private fun tap(params: JSONObject): JSONObject {
         val id = params.optString("nodeId")
-        if (id.isNotEmpty()) return NativeHub.onMain {
-            val success = node(id).performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            if (!success) throw NativeFailure("action_rejected", "Node did not accept click")
-            JSONObject().put("performed", true).put("verified", false)
+        if (id.isNotEmpty()) {
+            // Either a completed click (JSONObject) or the node's current center for a gesture tap.
+            val outcome: Any = NativeHub.onMain {
+                val (target, how) = resolve(id)
+                if (target.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                    return@onMain JSONObject().put("performed", true).put("verified", false).put("resolution", how)
+                // Not clickable itself (e.g. a label inside a clickable row): tap where it is now.
+                val rect = Rect(); target.getBoundsInScreen(rect)
+                centerOf(rect) ?: throw NativeFailure("action_rejected", "Node did not accept click and is not visible on screen")
+            }
+            if (outcome is JSONObject) return outcome
+            @Suppress("UNCHECKED_CAST") val point = outcome as Pair<Float, Float>
+            return gesture(Path().apply { moveTo(point.first, point.second) }, 60).put("resolution", "bounds")
         }
         val x = coordinate(params, "x", true); val y = coordinate(params, "y", false)
         return gesture(Path().apply { moveTo(x, y) }, 60)
+    }
+    /** Center of [rect] when it is non-empty and inside the current display. */
+    private fun centerOf(rect: Rect): Pair<Float, Float>? {
+        if (rect.isEmpty) return null
+        val metrics = resources.displayMetrics
+        val x = rect.exactCenterX(); val y = rect.exactCenterY()
+        if (x < 0 || y < 0 || x >= metrics.widthPixels || y >= metrics.heightPixels) return null
+        return x to y
     }
     private fun swipe(params: JSONObject): JSONObject {
         val x1 = coordinate(params, "x1", true); val y1 = coordinate(params, "y1", false)
@@ -148,4 +199,33 @@ class PhoneAccessibilityService : AccessibilityService() {
         return try { complete.get(8, TimeUnit.SECONDS) } catch (e: java.util.concurrent.ExecutionException) { throw (e.cause ?: e) } catch (_: java.util.concurrent.TimeoutException) { throw NativeFailure("screenshot_timeout", "Screenshot timed out") }
     }
     companion object { @Volatile var current: PhoneAccessibilityService? = null; private set }
+}
+
+/** Identity of a node captured at tree-dump time, used to find it again after UI changes. */
+internal class NodeDescriptor(val viewId: String, val className: String, val packageName: String,
+    val text: String, val description: String, val left: Int, val top: Int, val right: Int, val bottom: Int) {
+    fun score(node: AccessibilityNodeInfo, rect: Rect): Int = score(node.viewIdResourceName.orEmpty(), node.className?.toString().orEmpty(),
+        node.packageName?.toString().orEmpty(), visibleText(node), visibleDescription(node), rect.left, rect.top, rect.right, rect.bottom)
+    /**
+     * 0 means "not this node". Class, package and view ID must match, and recorded text and
+     * description must still match. A node with no view ID, text or description must also still
+     * overlap its recorded bounds, so an anonymous node is never matched elsewhere on screen.
+     */
+    fun score(viewId: String, className: String, packageName: String, text: String, description: String,
+        left: Int, top: Int, right: Int, bottom: Int): Int {
+        if (className != this.className || packageName != this.packageName || viewId != this.viewId) return 0
+        if (this.text.isNotEmpty() && text != this.text) return 0
+        if (this.description.isNotEmpty() && description != this.description) return 0
+        val overlaps = left < this.right && right > this.left && top < this.bottom && bottom > this.top
+        if (viewId.isEmpty() && this.text.isEmpty() && this.description.isEmpty() && !overlaps) return 0
+        val distance = (Math.abs((left + right) - (this.left + this.right)) + Math.abs((top + bottom) - (this.top + this.bottom))) / 2
+        return 1 + (if (overlaps) 1000 else 0) + (999 - (distance / 4).coerceAtMost(999))
+    }
+    companion object {
+        // Editable content is expected to change (e.g. after phone_input), so it is not identity.
+        private fun visibleText(node: AccessibilityNodeInfo) = if (node.isPassword || node.isEditable) "" else node.text?.toString()?.take(2048).orEmpty()
+        private fun visibleDescription(node: AccessibilityNodeInfo) = if (node.isPassword) "" else node.contentDescription?.toString()?.take(2048).orEmpty()
+        fun of(node: AccessibilityNodeInfo, rect: Rect) = NodeDescriptor(node.viewIdResourceName.orEmpty(), node.className?.toString().orEmpty(),
+            node.packageName?.toString().orEmpty(), visibleText(node), visibleDescription(node), rect.left, rect.top, rect.right, rect.bottom)
+    }
 }

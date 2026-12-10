@@ -45,4 +45,35 @@ class RpcPolicyTest {
         assertThrows(NativeFailure::class.java) { ledger.execute("t", "b", "h") { "wrong" } }
         assertEquals("retained", ledger.execute("t", "a", "h") { "wrong" })
     }
+    @Test fun completedEntriesExpireAfterReplayWindow() {
+        var now = 0L
+        val ledger = CallLedger(maxEntries = 1, replayWindowMs = 1000, clock = { now })
+        ledger.execute("t", "a", "h") { "first" }
+        now = 999
+        assertEquals("first", ledger.execute("t", "a", "h") { "wrong" })
+        assertThrows(NativeFailure::class.java) { ledger.execute("t", "b", "h") { "wrong" } }
+        now = 1000
+        assertEquals("second", ledger.execute("t", "b", "h") { "second" })
+        assertEquals(1, ledger.size())
+    }
+    @Test fun ledgerNeverFillsPermanently() {
+        var now = 0L
+        val ledger = CallLedger(maxEntries = 4, replayWindowMs = 50, clock = { now })
+        for (i in 0 until 2000) { now += 20; assertEquals("r$i", ledger.execute("t", "c$i", "h") { "r$i" }) }
+        assertTrue(ledger.size() <= 4)
+    }
+    @Test fun pendingEntriesAreNeverEvicted() {
+        var now = 0L
+        val ledger = CallLedger(maxEntries = 1, replayWindowMs = 10, clock = { now })
+        val started = CountDownLatch(1); val proceed = CountDownLatch(1)
+        val pool = Executors.newFixedThreadPool(1)
+        try {
+            val pending = pool.submit<String> { ledger.execute("t", "slow", "h") { started.countDown(); proceed.await(); "slow" } }
+            started.await()
+            now = 1_000_000
+            assertEquals("ledger_full", assertThrows(NativeFailure::class.java) { ledger.execute("t", "other", "h") { "wrong" } }.code)
+            proceed.countDown()
+            assertEquals("slow", pending.get())
+        } finally { pool.shutdownNow() }
+    }
 }
