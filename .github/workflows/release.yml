@@ -1,0 +1,37 @@
+name: Publish release APK
+# Attach the ARM64 APK built by a "Build and test" run to an existing release,
+# without rebuilding or round-tripping the large file through a local machine.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag, e.g. v0.2.0
+        required: true
+      run_id:
+        description: ID of the successful "Build and test" run to take the ARM64 APK from
+        required: true
+permissions:
+  contents: write
+  actions: read
+jobs:
+  upload:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: claude-code-go-arm64-debug
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+          path: dist
+      - name: Upload APK and checksum to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          cd dist
+          apk="claude-code-go-${TAG#v}-arm64.apk"
+          mv app-debug.apk "$apk"
+          sha256sum "$apk" > "$apk.sha256"
+          cat "$apk.sha256"
+          gh release upload "$TAG" "$apk" "$apk.sha256" --repo "$GITHUB_REPOSITORY" --clobber
