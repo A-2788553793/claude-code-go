@@ -4,6 +4,7 @@ import { BridgeError, object, uuid, type Session, type Mode } from './types.js';
 import { ConfigManager } from './config.js';
 import { SessionStore } from './store.js';
 import { loadPty, officialQuery, type QueryFactory, type PtyFactory, type PtyProcess, type SdkQuery } from './adapters.js';
+import { findTranscript, readTranscript, transcriptEvents, transcriptSize } from './transcript.js';
 
 interface Deferred<T> {promise: Promise<T>; resolve: (value: T) => void}
 function deferred<T>(): Deferred<T> { let resolve!: (value: T) => void; const promise = new Promise<T>(r => {resolve = r;}); return {promise, resolve}; }
@@ -57,6 +58,24 @@ export class Executor {
     this.maxCli = o.maxCli ?? 3;
     this.earlyExitMs = o.earlyExitMs ?? 8000;
     this.outputCoalesceMs = o.outputCoalesceMs ?? 16;
+    // A bridge that died while a CLI ran still owes the timeline that CLI's turns.
+    for (const s of store.list()) if (s.transcriptOffset !== undefined) this.importCliTranscript(s.id);
+  }
+  /**
+   * CLI turns are written only to Claude's own transcript, so after a CLI exits its new
+   * entries are converted to the events desktop turns produce. Never blocks the exit.
+   */
+  private importCliTranscript(id: string): void {
+    const s = this.store.get(id);
+    if (s.transcriptOffset === undefined) return;
+    try {
+      const path = s.claudeSessionId ? findTranscript(this.config.env, s.cwd, s.claudeSessionId) : undefined;
+      for (const event of path ? transcriptEvents(readTranscript(path, s.transcriptOffset)) : []) {
+        this.store.append(id, event.type, event.payload);
+        if (event.type === 'user_message') this.store.autoTitle(id, event.payload.text as string);
+      }
+    } catch { /* the terminal output stays the record of this run */ }
+    finally { this.store.update(id, {transcriptOffset: undefined}); }
   }
   private acquire(id: string, mode: Mode): Lease {
     const session = this.store.get(id);
@@ -227,11 +246,13 @@ export class Executor {
       const claudeId = s.claudeSessionId ?? randomUUID();
       // Legacy sessions without the flag were always resumed; keep that and rely on the retry below.
       let resume = !!s.claudeSessionId && s.claudeSessionConfirmed !== false;
+      // Everything the transcript gains after this point was typed in this CLI run.
+      const transcriptOffset = transcriptSize(findTranscript(this.config.env, s.cwd, claudeId));
       const launch = () => spawn(profile.claudeExecutable ?? 'claude', this.cliArgs(resume, claudeId), {cwd: s.cwd, env, name: 'xterm-256color', cols: 80, rows: 24});
       const handle = new TerminalHandle(await launch());
       lease.pty = handle;
       // Allocated, not yet confirmed: the transcript only exists after the first submitted turn.
-      this.store.update(id, {claudeSessionId: claudeId, claudeSessionConfirmed: resume});
+      this.store.update(id, {claudeSessionId: claudeId, claudeSessionConfirmed: resume, transcriptOffset});
       let buffer = '', flushTimer: ReturnType<typeof setTimeout> | undefined;
       const flush = () => {
         if (flushTimer) { clearTimeout(flushTimer); flushTimer = undefined; }
@@ -258,11 +279,12 @@ export class Executor {
             this.store.append(id, 'system', {message: resume ? 'Claude session already exists; resuming it.' : 'Saved Claude session was not found; starting it fresh with the same ID.'});
             Promise.resolve(launch()).then(next => { handle.current = next; watch(next, Date.now()); }).catch(error => {
               flush(); this.store.append(id, 'error', {message: error instanceof Error ? error.message : String(error)});
+              this.importCliTranscript(id);
               this.store.append(id, 'terminal_exit', {exitCode: event.exitCode}); handle.emitExit(event); this.release(id, lease, true);
             });
             return;
           }
-          flush(); this.store.append(id, 'terminal_exit', {exitCode: event.exitCode}); handle.emitExit(event);
+          flush(); this.importCliTranscript(id); this.store.append(id, 'terminal_exit', {exitCode: event.exitCode}); handle.emitExit(event);
           this.release(id, lease, event.exitCode !== 0 && !lease.stopping);
         });
       };

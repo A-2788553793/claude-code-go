@@ -6,6 +6,12 @@
 
 Ubuntu 24.04 / Android proot，Linux ARM64，Node 24.22.1、pnpm 10.33.1、Java 21。CLI 固定 2.1.337，Agent SDK 固定 0.3.337。没有借用现有 DSH 的凭据或修改其源码。
 
+## 0.2.1 CLI 对话同步到图形界面
+
+- 问题：CLI 终端里的对话只写进 Claude 自己的会话记录（`projects/*/<会话ID>.jsonl`），Bridge 只看到终端原始字节，所以 Desktop 看不到 CLI 里的对话。
+- 修复：CLI 启动时记录会话记录文件长度（`transcriptOffset`，持久化），CLI 退出时把新增条目转成 `user_message` / `assistant_message` / `tool_start` / `tool_result` 事件（`source: "cli"`）；Bridge 异常退出后重启时补导入。
+- Windows 本机：Bridge 56/58（2 项为 Windows 无权创建符号链接，改动前同样失败），新增“CLI 对话导入”和“崩溃后补导入”两项通过；Phone MCP 5/5；Flutter analyze 0 issues，Flutter 测试 96/96。
+
 ## 0.2.0 当前源码验证
 
 - Flutter 3.50.2 / Dart 3.14.2：`flutter analyze --no-pub` 0 issues；完整Flutter测试59/59通过；29个Dart文件format检查0变化。

@@ -6,6 +6,7 @@ import {createHmac} from 'node:crypto';
 import type {Options} from '@anthropic-ai/claude-agent-sdk';
 import {createBridge, challengeProof, type BridgeOptions} from '../src/server.js';
 import {SessionStore, titleFromMessage} from '../src/store.js';
+import {Executor} from '../src/executor.js';
 import {Redactor} from '../src/security.js';
 import {ConfigManager, normalizeBaseUrl, requestUrl} from '../src/config.js';
 import {DEFAULT_MODEL} from '../src/types.js';
@@ -247,4 +248,65 @@ test('config manager seeds nothing without an isolated CLAUDE_CONFIG_DIR', async
   config.update({...profile});
   config.seedCliConfig(dir, config.executionEnv());
   await assert.rejects(readFile(join(dir, '.claude.json'), 'utf8'), /ENOENT/);
+});
+
+const line = (entry: object) => JSON.stringify(entry) + '\n';
+const transcriptDir = (configDir: string, cwd: string) => join(configDir, 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'));
+
+test('turns typed in the CLI are imported from the Claude transcript into the desktop timeline', async t => {
+  const configDir = await tempDir(t);
+  const f = await fixture(t, {}, {CLAUDE_CONFIG_DIR: configDir});
+  await f.request('PUT', '/v1/config', profile);
+  const id = await f.create('cli');
+  await f.executor.terminal(id);
+  const claudeId = f.store.get(id).claudeSessionId!;
+  assert.equal(f.store.get(id).transcriptOffset, 0);
+  await f.executor.interrupt(id);
+  assert.equal(f.store.get(id).transcriptOffset, undefined);
+  // A turn that already existed before this CLI run (e.g. from the desktop) is not imported again.
+  const dir = transcriptDir(configDir, f.cwd); await mkdir(dir, {recursive: true});
+  const path = join(dir, claudeId + '.jsonl');
+  await writeFile(path, line({type: 'user', uuid: 'u0', message: {role: 'user', content: 'desktop turn'}}));
+  const before = f.store.replay(id).latestSeq;
+  (await f.executor.terminal(id)).write('hello\r');
+  await writeFile(path, [
+    line({type: 'user', uuid: 'u1', message: {role: 'user', content: 'Explain the build\nin detail'}}),
+    line({type: 'user', isMeta: true, uuid: 'm1', message: {role: 'user', content: 'internal caveat'}}),
+    line({type: 'assistant', uuid: 'a1', message: {role: 'assistant', content: [{type: 'thinking', thinking: 'hmm'}, {type: 'text', text: 'Reading files'}, {type: 'tool_use', id: 'toolu_1', name: 'Read', input: {file_path: 'a.ts'}}]}}),
+    line({type: 'user', uuid: 'u2', message: {role: 'user', content: [{type: 'tool_result', tool_use_id: 'toolu_1', content: 'file body'}]}}),
+    line({type: 'assistant', isSidechain: true, uuid: 's1', message: {role: 'assistant', content: [{type: 'text', text: 'subagent'}]}}),
+    line({type: 'assistant', uuid: 'a2', message: {role: 'assistant', content: [{type: 'text', text: 'Done.'}]}}),
+    line({type: 'user', uuid: 'u3', message: {role: 'user', content: '<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args>opus</command-args>'}}),
+    line({type: 'user', uuid: 'u4', message: {role: 'user', content: '<local-command-stdout>Set model</local-command-stdout>'}}),
+    line({type: 'summary', summary: 'x'}),
+    '{"type":"user","message":',
+  ].join(''), {flag: 'a'});
+  await f.executor.switchMode(id, 'desktop');
+  const imported = f.store.replay(id, before).events.filter(e => e.payload.source === 'cli').map(e => [e.type, e.payload.text ?? e.payload.name ?? e.payload.content]);
+  assert.deepEqual(imported, [
+    ['user_message', 'Explain the build\nin detail'], ['assistant_message', 'Reading files'], ['tool_start', 'Read'],
+    ['tool_result', 'file body'], ['assistant_message', 'Done.'], ['user_message', '/model opus'],
+  ]);
+  // Imported before the idle status, so the desktop reducer ends the turn.
+  const events = f.store.replay(id, before).events;
+  assert.ok(events.findIndex(e => e.payload.source === 'cli') < events.findLastIndex(e => e.type === 'status'));
+  assert.equal(f.store.get(id).title, 'Explain the build');
+  assert.equal(f.store.get(id).transcriptOffset, undefined);
+});
+
+test('a CLI interrupted by a bridge crash is imported when the bridge starts again', async t => {
+  const dir = await tempDir(t), configDir = join(dir, 'claude'), redactor = new Redactor();
+  let store = new SessionStore(join(dir, 'state'), redactor);
+  const s = store.create(join(dir, 'work'), 'cli');
+  const claudeId = '6f1c2b52-8a7e-4d43-9f3b-2a1d5e8c7b90';
+  store.update(s.id, {claudeSessionId: claudeId, claudeSessionConfirmed: true, transcriptOffset: 0});
+  store.close();
+  // Folder names for long or symlinked paths differ from the cwd; the session file is still found.
+  await mkdir(join(configDir, 'projects', 'other-name'), {recursive: true});
+  await writeFile(join(configDir, 'projects', 'other-name', claudeId + '.jsonl'), line({type: 'user', message: {role: 'user', content: 'typed before the crash'}}));
+  store = new SessionStore(join(dir, 'state'), redactor);
+  new Executor(store, new ConfigManager(join(dir, 'state'), redactor, {HOME: dir, CLAUDE_CONFIG_DIR: configDir}));
+  assert.deepEqual(store.replay(s.id).events.filter(e => e.type === 'user_message').map(e => e.payload.text), ['typed before the crash']);
+  assert.equal(store.get(s.id).transcriptOffset, undefined);
+  store.close();
 });

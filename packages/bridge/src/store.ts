@@ -135,7 +135,7 @@ export class SessionStore {
     this.sessions.set(s.id, s); this.events.set(s.id, []); this.sequences.set(s.id, 0); this.fileLines.set(s.id, 0); this.persist();
     this.append(s.id, 'session_updated', {session: s}); return {...s};
   }
-  update(id: string, patch: Partial<Pick<Session, 'mode' | 'status' | 'claudeSessionId' | 'claudeSessionConfirmed' | 'title' | 'autoTitle'>>): Session {
+  update(id: string, patch: Partial<Pick<Session, 'mode' | 'status' | 'claudeSessionId' | 'claudeSessionConfirmed' | 'title' | 'autoTitle' | 'transcriptOffset'>>): Session {
     const s = {...this.get(id), ...patch, updatedAt: new Date().toISOString()};
     sessionSchema.parse(s); this.sessions.set(id, s); this.persist();
     this.append(id, 'session_updated', {session: s}); return {...s};

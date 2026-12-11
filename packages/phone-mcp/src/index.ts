@@ -7,7 +7,7 @@ import { PhoneClient, PhoneRpcError } from './client.js';
 import { phoneTools, mcpResult, type ToolName } from './tools.js';
 
 const client = new PhoneClient({url:process.env.PHONE_RPC_URL ?? 'http://127.0.0.1:8766/rpc',token:process.env.PHONE_RPC_TOKEN ?? '',taskId:process.env.PHONE_TASK_ID});
-const server = new Server({name:'claude-code-go-phone',version:'0.2.0'},{capabilities:{tools:{}}});
+const server = new Server({name:'claude-code-go-phone',version:'0.2.1'},{capabilities:{tools:{}}});
 server.setRequestHandler(ListToolsRequestSchema, async () => ({tools:Object.entries(phoneTools).map(([name, tool])=>({name,description:tool.description,inputSchema:zodToJsonSchema(tool.schema, {target:'jsonSchema7'}) as {type:'object'}}))}));
 server.setRequestHandler(CallToolRequestSchema, async (request,extra) => {
   if (!Object.hasOwn(phoneTools,request.params.name)) return {isError:true,content:[{type:'text',text:'Unknown phone tool'}]};
