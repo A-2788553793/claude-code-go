@@ -6,6 +6,8 @@
 
 [下载最新 APK](https://github.com/A-2788553793/claude-code-go/releases/latest) · [界面预览](docs/mobile-preview.png) · [验证记录](docs/validation.md)
 
+目前还有很多想法没有做出来
+
 ## 功能
 
 - **一键安装，离线可用**：APK 自带专用的 Linux（Ubuntu base + PRoot）、Node.js、官方 Claude Code CLI 和后台服务。安装过程会做 SHA-256 校验，取消或失败都可以重试。不需要 Termux，也不需要 Root。
