@@ -90,7 +90,6 @@ export class SessionStore {
       this.events.set(s.id, events.slice(-this.maxEvents)); this.sequences.set(s.id, previous); this.fileLines.set(s.id, events.length);
       if (s.status === 'running') {
         s.status = 'error'; s.updatedAt = new Date().toISOString();
-        this.append(s.id, 'system', {message: 'Bridge restarted; prior executor state is unknown. Inspect running Claude processes before resuming explicitly.'});
         this.append(s.id, 'status', {status: 'error'});
       }
     }

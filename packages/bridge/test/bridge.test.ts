@@ -157,7 +157,12 @@ test('durable events maintain sequence, compaction gap and crash recovery', asyn
   assert.equal(previous.latestSeq, 9); store.update(s.id, {status: 'running'}); const seq = store.replay(s.id).latestSeq; store.close();
   await appendFile(join(dir, 'events', s.id + '.jsonl'), '{partial');
   store = new SessionStore(dir, redactor, 4);
-  assert.equal(store.get(s.id).status, 'error'); assert.ok(store.replay(s.id).latestSeq > seq);
+  assert.equal(store.get(s.id).status, 'error');
+  const recovery = store.replay(s.id, seq);
+  assert.equal(recovery.latestSeq, seq + 1);
+  assert.deepEqual(recovery.events.map(({type, payload}) => ({type, payload})), [
+    {type: 'status', payload: {status: 'error'}},
+  ]);
   const event = store.append(s.id, 'system', {message: 'next'}); assert.equal(store.replay(s.id, event.seq - 1).events[0].seq, event.seq);
   assert.ok(!(await readFile(join(dir, 'events', s.id + '.jsonl'), 'utf8')).includes('fixture-secret'));
   store.close();
