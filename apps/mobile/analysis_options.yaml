@@ -5,6 +5,7 @@ analyzer:
   exclude:
     - build/**
     - android/**
+    - third_party/xterm/lib/**
 linter:
   rules:
     avoid_print: true

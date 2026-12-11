@@ -385,42 +385,84 @@ class _SettingsScreenState extends State<SettingsScreen>
                 ],
                 _section(
                   tr(context, 'PHONE CAPABILITIES'),
-                  tr(
-                    context,
-                    'Access is granted through Android system dialogs. Root is independent of Desktop / CLI mode.',
-                  ),
+                  '${tr(context, 'These let the AI operate your phone. Accessibility and Screen capture are enough for most uses.')}\n'
+                  '${tr(context, 'Access is granted through Android system dialogs. Root is independent of Desktop / CLI mode.')}',
                 ),
                 _capability(
                   tr(context, 'Accessibility'),
-                  tr(context, 'UI tree, gestures and global keys'),
+                  tr(
+                    context,
+                    'Lets the AI read the screen and tap, swipe and type for you',
+                  ),
                   'accessibility',
                   Icons.touch_app_outlined,
                   tr(context, 'Open settings'),
                   () => c.nativeAction('openAccessibilitySettings'),
+                  details: (
+                    usage:
+                        'Read buttons, text and input fields; tap, swipe and type; press Back, Home or Recent apps, or open notifications.',
+                    setup:
+                        'Find Claude Code Go in Android’s Accessibility settings and turn it on.',
+                    caution:
+                        'Without Accessibility, the AI cannot tap, swipe, type or take screenshots.',
+                  ),
                 ),
                 _capability(
                   tr(context, 'Screen capture'),
-                  tr(context, 'Accessibility screenshot or MediaProjection'),
+                  tr(
+                    context,
+                    'Lets the AI take screenshots. On Android 11+ it turns on with Accessibility; no separate permission needed',
+                  ),
                   'screenshot',
                   Icons.screenshot_outlined,
                   tr(context, 'Request'),
                   () => c.nativeAction('requestScreenCapture'),
+                  details: (
+                    usage:
+                        'Show the AI what’s on screen, such as an icon or button without a text label.',
+                    setup:
+                        'On Android 11 or later, just turn on Accessibility. You do not need to request a separate permission.',
+                    caution:
+                        'Accessibility works on Android 10 and earlier, but screenshots do not. Protected screens in apps such as banking and payments may block capture.',
+                  ),
                 ),
                 _capability(
                   'Shizuku',
-                  tr(context, 'Optional shell-identity UserService'),
+                  tr(
+                    context,
+                    'Optional: run system commands with ADB-level access; needs the Shizuku app',
+                  ),
                   'shizuku',
                   Icons.developer_mode_outlined,
                   tr(context, 'Request'),
                   () => c.nativeAction('requestShizuku'),
+                  details: (
+                    usage:
+                        'Run commands with ADB debugging privileges, such as installing or uninstalling apps, changing system settings or checking system status.',
+                    setup:
+                        'Install Shizuku v13 or later, keep it running and grant access to this app in Shizuku.',
+                    caution:
+                        'This grants more access than a regular app has. Leave it off if you do not need system commands.',
+                  ),
                 ),
                 _capability(
                   tr(context, 'Root service'),
-                  tr(context, 'Optional Android host root · not PRoot root'),
+                  tr(
+                    context,
+                    'Optional: run commands as root; requires a rooted phone',
+                  ),
                   'root',
                   Icons.admin_panel_settings_outlined,
                   tr(context, 'Request'),
                   () => c.nativeAction('requestRoot'),
+                  details: (
+                    usage:
+                        'Run commands with root, the highest level of access, which can change almost anything on the phone.',
+                    setup:
+                        'Your phone must already be rooted (for example, with Magisk). Allow access when prompted.',
+                    caution:
+                        'This is real Android root, not the simulated root in the app’s Linux environment. It grants the most access and carries the most risk. Leave it off unless you need it.',
+                  ),
                 ),
                 Align(
                   alignment: Alignment.centerLeft,
@@ -792,54 +834,113 @@ class _SettingsScreenState extends State<SettingsScreen>
     String key,
     IconData icon,
     String action,
-    Future<void> Function() onTap,
-  ) {
+    Future<void> Function() onTap, {
+    required ({String usage, String setup, String caution}) details,
+  }) {
     final enabled = c.capabilities[key] == true;
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
       child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Row(
+        padding: const EdgeInsets.fromLTRB(14, 14, 14, 4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Icon(
-              icon,
-              size: 22,
-              color: enabled ? GoColors.green : GoColors.muted,
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: const TextStyle(fontWeight: FontWeight.w600),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  icon,
+                  size: 22,
+                  color: enabled ? GoColors.green : GoColors.muted,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        tr(
+                          context,
+                          enabled
+                              ? 'Available · {subtitle}'
+                              : 'Not active · {subtitle}',
+                          {'subtitle': subtitle},
+                        ),
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: GoColors.muted,
+                          height: 1.5,
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 3),
-                  Text(
-                    enabled
-                        ? tr(context, 'Available · {subtitle}', {
-                            'subtitle': subtitle,
-                          })
-                        : tr(context, 'Not active · {subtitle}', {
-                            'subtitle': subtitle,
-                          }),
-                    style: const TextStyle(
-                      fontSize: 11,
-                      color: GoColors.muted,
-                      height: 1.5,
-                    ),
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
-            const SizedBox(width: 6),
-            TextButton(onPressed: c.busy ? null : onTap, child: Text(action)),
+            Wrap(
+              alignment: WrapAlignment.end,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 4,
+              children: [
+                IconButton(
+                  tooltip: tr(context, 'About {capability}', {
+                    'capability': title,
+                  }),
+                  icon: const Icon(Icons.info_outline),
+                  onPressed: () => _showCapabilityDetails(title, details),
+                ),
+                TextButton(
+                  onPressed: c.busy ? null : onTap,
+                  child: Text(action),
+                ),
+              ],
+            ),
           ],
         ),
       ),
     );
   }
+
+  Future<void> _showCapabilityDetails(
+    String title,
+    ({String usage, String setup, String caution}) details,
+  ) => showModalBottomSheet<void>(
+    context: context,
+    showDragHandle: true,
+    isScrollControlled: true,
+    useSafeArea: true,
+    builder: (sheetContext) {
+      final textTheme = Theme.of(sheetContext).textTheme;
+      return SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(title, style: textTheme.titleLarge),
+              for (final (heading, body) in [
+                ('What the AI can do', details.usage),
+                ('What you need before enabling it', details.setup),
+                ('Things to keep in mind', details.caution),
+              ]) ...[
+                const SizedBox(height: 16),
+                Text(tr(sheetContext, heading), style: textTheme.titleSmall),
+                const SizedBox(height: 4),
+                Text(tr(sheetContext, body)),
+              ],
+            ],
+          ),
+        ),
+      );
+    },
+  );
 
   @override
   void dispose() {

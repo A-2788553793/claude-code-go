@@ -106,18 +106,51 @@ const zhTranslations = <String, String>{
   "Saving…": "正在保存…",
   "Save & connect": "保存并连接",
   "PHONE CAPABILITIES": "手机能力",
+  "These let the AI operate your phone. Accessibility and Screen capture are enough for most uses.":
+      "开启后 AI 才能操作你的手机。一般只开「无障碍」和「截屏」就够了。",
   "Access is granted through Android system dialogs. Root is independent of Desktop / CLI mode.":
       "通过 Android 系统对话框授予访问权限。Root 与图形界面 / CLI 模式互相独立。",
+  "About {capability}": "了解{capability}",
+  "What the AI can do": "开启后 AI 能做什么",
+  "What you need before enabling it": "开启前需要准备什么",
+  "Things to keep in mind": "注意事项",
   "Accessibility": "无障碍",
-  "UI tree, gestures and global keys": "界面元素树、手势和系统按键",
+  "Lets the AI read the screen and tap, swipe and type for you":
+      "让 AI 看懂屏幕内容，并帮你点击、滑动、输入文字",
+  "Read buttons, text and input fields; tap, swipe and type; press Back, Home or Recent apps, or open notifications.":
+      "读取当前屏幕上的按钮、文字和输入框；点击、滑动、输入文字；按返回、主页、最近任务，或下拉通知栏。",
+  "Find Claude Code Go in Android’s Accessibility settings and turn it on.":
+      "在系统「无障碍」设置里找到 Claude Code Go 并打开。",
+  "Without Accessibility, the AI cannot tap, swipe, type or take screenshots.":
+      "这是让 AI 操作手机的基础。不开的话，点击、滑动、输入、截屏都用不了。",
   "Open settings": "打开设置",
-  "Screen capture": "屏幕截图",
-  "Accessibility screenshot or MediaProjection": "无障碍截图或 MediaProjection",
+  "Screen capture": "截屏",
+  "Lets the AI take screenshots. On Android 11+ it turns on with Accessibility; no separate permission needed":
+      "让 AI 截图查看屏幕。Android 11+ 开启无障碍后自动可用，无需单独申请",
+  "Show the AI what’s on screen, such as an icon or button without a text label.":
+      "截取当前屏幕给 AI 看，适合需要通过图标或没有文字的按钮来判断的情况。",
+  "On Android 11 or later, just turn on Accessibility. You do not need to request a separate permission.":
+      "手机需要 Android 11 或更高版本。只要开启无障碍，不用单独申请截屏权限。",
+  "Accessibility works on Android 10 and earlier, but screenshots do not. Protected screens in apps such as banking and payments may block capture.":
+      "Android 10 及以下可以开无障碍，但不支持截屏。银行、支付等受保护的页面可能截不到。",
   "Request": "申请",
-  "Optional shell-identity UserService": "可选的 Shell 身份 UserService",
+  "Optional: run system commands with ADB-level access; needs the Shizuku app":
+      "可选：让 AI 以 ADB 权限执行系统命令，需要安装 Shizuku",
+  "Run commands with ADB debugging privileges, such as installing or uninstalling apps, changing system settings or checking system status.":
+      "以 ADB 调试身份执行系统命令，比如安装或卸载应用、修改系统设置、查看系统状态。",
+  "Install Shizuku v13 or later, keep it running and grant access to this app in Shizuku.":
+      "安装 Shizuku（v13 或更高）并让它保持运行，然后在 Shizuku 里给本 App 授权。",
+  "This grants more access than a regular app has. Leave it off if you do not need system commands.":
+      "权限比普通 App 大。不需要执行系统命令就不用开。",
   "Root service": "Root 服务",
-  "Optional Android host root · not PRoot root":
-      "可选的 Android 主机 Root · 非 PRoot 内的 root",
+  "Optional: run commands as root; requires a rooted phone":
+      "可选：让 AI 以 root 权限执行命令，需要手机已 root",
+  "Run commands with root, the highest level of access, which can change almost anything on the phone.":
+      "以 root（最高权限）执行命令，几乎可以修改系统的任何东西。",
+  "Your phone must already be rooted (for example, with Magisk). Allow access when prompted.":
+      "手机需要已经 root（比如装了 Magisk），并在弹窗里允许本 App。",
+  "This is real Android root, not the simulated root in the app’s Linux environment. It grants the most access and carries the most risk. Leave it off unless you need it.":
+      "这是真正的手机 root，和 App 内 Linux 环境里模拟出来的 root 不是一回事。权限最大、风险最高，不需要就别开。",
   "Refresh capabilities": "刷新能力状态",
   "LOCAL RUNTIME": "本地运行环境",
   "Use an existing Ubuntu / PRoot installation. No runtime or Claude binary is silently downloaded.":

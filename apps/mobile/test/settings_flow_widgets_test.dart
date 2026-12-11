@@ -4,6 +4,7 @@ import 'dart:convert';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -104,6 +105,95 @@ void main() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(SystemChannels.platform, null);
   });
+
+  for (final language in ['en', 'zh']) {
+    testWidgets(
+      'phone capability explanations on a narrow screen ($language)',
+      (tester) async {
+        tester.view.physicalSize = const Size(320, 640);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final native = TestNative();
+        final c = WorkspaceController(
+          store: MemoryProfileStore(),
+          native: native,
+          languageStore: MemoryLanguageStore(language),
+        );
+        await c.initialize();
+        c.busy = true;
+        final chinese = language == 'zh';
+        await tester.pumpWidget(
+          MaterialApp(
+            locale: Locale(language),
+            supportedLocales: const [Locale('en'), Locale('zh')],
+            // ignore: deprecated_member_use
+            localizationsDelegates: GlobalMaterialLocalizations.delegates,
+            home: SettingsScreen(controller: c),
+          ),
+        );
+        await tester.pump();
+
+        for (final (title, detail)
+            in chinese
+                ? [
+                    ('无障碍', '在系统「无障碍」设置里找到 Claude Code Go 并打开。'),
+                    ('截屏', '只要开启无障碍，不用单独申请截屏权限。'),
+                    ('Shizuku', '安装 Shizuku（v13 或更高）'),
+                    ('Root 服务', '手机需要已经 root'),
+                  ]
+                : [
+                    (
+                      'Accessibility',
+                      'Find Claude Code Go in Android’s Accessibility settings',
+                    ),
+                    (
+                      'Screen capture',
+                      'You do not need to request a separate permission.',
+                    ),
+                    ('Shizuku', 'Install Shizuku v13 or later'),
+                    ('Root service', 'Your phone must already be rooted'),
+                  ]) {
+          final info = find.byTooltip(chinese ? '了解$title' : 'About $title');
+          await _reveal(tester, info);
+          final action = find.ancestor(of: info, matching: find.byType(Card));
+          final button = find.descendant(
+            of: action,
+            matching: find.byType(TextButton),
+          );
+          expect(tester.widget<TextButton>(button).onPressed, isNull);
+          await tester.tap(info);
+          await tester.pumpAndSettle();
+          final sheet = find.byType(BottomSheet);
+          expect(
+            find.descendant(of: sheet, matching: find.text(title)),
+            findsOneWidget,
+          );
+          expect(find.textContaining(detail), findsOneWidget);
+          expect(
+            find.text(chinese ? '开启后 AI 能做什么' : 'What the AI can do'),
+            findsOneWidget,
+          );
+          expect(
+            find.text(chinese ? '注意事项' : 'Things to keep in mind'),
+            findsOneWidget,
+          );
+          final bounds = tester.getRect(sheet);
+          await tester.flingFrom(
+            bounds.topCenter + const Offset(0, 12),
+            const Offset(0, 250),
+            1000,
+          );
+          await tester.pumpAndSettle();
+          expect(sheet, findsNothing);
+        }
+        expect(native.calls, isNot(contains('requestScreenCapture')));
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+        c.dispose();
+      },
+    );
+  }
 
   testWidgets('model connection: paste, protocol, preview, fetch and save', (
     tester,
