@@ -8,6 +8,28 @@ class SessionTimeline {
   int lastSeq = 0;
   String status = 'idle';
   double? costUsd;
+  DateTime? started;
+  String activity = 'thinking', lastPrompt = '';
+  JsonMap? failure;
+  final _thoughtStarts = <String, DateTime>{};
+
+  void _failed(String id, JsonMap p) {
+    final info = objectMap(p['failure']);
+    _entries.add(
+      ChatEntry(
+        id: id,
+        kind: EntryKind.failure,
+        text: lastPrompt,
+        isError: true,
+        input: info.isNotEmpty
+            ? info
+            : failure ??
+                  {'code': 'UNKNOWN', 'message': p['message'] ?? p['text']},
+      ),
+    );
+    failure = null;
+  }
+
   final List<ChatEntry> _entries = [];
   String? _streamId;
   int _turnStartIndex = 0;
@@ -15,6 +37,10 @@ class SessionTimeline {
 
   void addUser(String id, String text) {
     if (_entries.any((entry) => entry.id == id)) return;
+    started = DateTime.now();
+    activity = 'thinking';
+    failure = null;
+    lastPrompt = text;
     _turnStartIndex = _entries.length;
     _entries.add(
       ChatEntry(id: id, kind: EntryKind.user, text: text, state: 'sending'),
@@ -55,8 +81,75 @@ class SessionTimeline {
     if (event.sessionId != sessionId || event.seq <= lastSeq) return false;
     final p = event.payload;
     final id = 'event:${event.seq}';
+    final now = DateTime.tryParse(event.ts) ?? DateTime.now();
     switch (event.type) {
+      case 'activity':
+        activity = p['status']?.toString() ?? 'thinking';
+      case 'upstream_error':
+        failure = p;
+      case 'approval_resolved':
+        resolveApproval(p['requestId'].toString(), p['allow'] == true);
+      case 'thinking_start':
+        _finishStream();
+        _thoughtStarts['thought:${p['key']}'] = now;
+      case 'thinking_delta':
+      case 'thinking_end':
+        final key = 'thought:${p['key']}';
+        final done = event.type == 'thinking_end';
+        final text = p['text'] as String? ?? '';
+        final start = _thoughtStarts[key] ?? now;
+        if (!_entries.any((entry) => entry.id == key) && text.isNotEmpty) {
+          _entries.add(
+            ChatEntry(
+              id: key,
+              kind: EntryKind.thinking,
+              seq: event.seq,
+              input: {'start': start.toIso8601String()},
+              state: 'running',
+            ),
+          );
+        }
+        _replace(
+          key,
+          (entry) => entry.copyWith(
+            text: done && text.isNotEmpty ? text : entry.text + text,
+            result: done && entry.result.isEmpty
+                ? now.difference(start).inSeconds.clamp(0, 86400).toString()
+                : entry.result,
+            state: done ? 'complete' : 'running',
+          ),
+        );
+        if (done) _thoughtStarts.remove(key);
+      case 'generated_files':
+        final paths = (p['paths'] as List? ?? [])
+            .whereType<String>()
+            .where(
+              (path) => !path
+                  .split(RegExp(r'[/\\]'))
+                  .any((part) => part == 'node_modules' || part == '.git'),
+            )
+            .toSet();
+        if (paths.isNotEmpty) {
+          _entries.add(
+            ChatEntry(
+              id: id,
+              kind: EntryKind.files,
+              seq: event.seq,
+              input: {
+                'paths': [
+                  ...paths.where((p) => p.startsWith('/output/')),
+                  ...paths.where((p) => !p.startsWith('/output/')),
+                ],
+              },
+            ),
+          );
+        }
+
       case 'user_message':
+        started = now;
+        activity = 'thinking';
+        failure = null;
+        lastPrompt = p['text']?.toString() ?? '';
         _finishStream();
         _closeApprovals();
         status = 'running';
@@ -86,6 +179,8 @@ class SessionTimeline {
           );
         }
       case 'text_delta':
+        failure = null;
+        activity = 'writing';
         final text = p['text'] as String? ?? '';
         if (_streamId == null) {
           _streamId = id;
@@ -106,6 +201,8 @@ class SessionTimeline {
         }
         status = 'running';
       case 'assistant_message':
+        activity = 'thinking';
+        failure = null;
         status = 'running';
         final text = p['text'] as String? ?? '';
         if (_streamId != null) {
@@ -126,6 +223,8 @@ class SessionTimeline {
           );
         }
       case 'tool_start':
+        activity = p['name']?.toString() ?? 'Tool';
+        failure = null;
         _finishStream();
         status = 'running';
         final toolId = p['id']?.toString() ?? id;
@@ -142,6 +241,7 @@ class SessionTimeline {
           );
         }
       case 'tool_result':
+        activity = 'thinking';
         final toolId = 'tool:${p['id']}';
         final raw = p['content'];
         final result = raw is String ? raw : prettyJson(raw);
@@ -189,7 +289,8 @@ class SessionTimeline {
         status = p['isError'] == true ? 'error' : 'idle';
         final text = p['text'] as String?;
         // Result text often repeats the last complete assistant message.
-        if (text != null &&
+        if (p['isError'] != true &&
+            text != null &&
             text.isNotEmpty &&
             !_entries
                 .skip(_turnStartIndex)
@@ -208,13 +309,17 @@ class SessionTimeline {
           );
         }
         if (p['isError'] == true) {
-          _notice('$id:error', 'Execution ended with an error.', error: true);
+          _failed(id, p);
         }
       case 'error':
         _finishStream();
         _closeApprovals();
         status = 'error';
-        _notice(id, p['message'] as String? ?? 'Bridge error', error: true);
+        if (p['failure'] != null || failure != null) {
+          _failed(id, p);
+        } else {
+          _notice(id, p['message'] as String? ?? 'Bridge error', error: true);
+        }
       case 'status':
         status = p['status'] as String? ?? status;
         if (status != 'running') {
@@ -222,11 +327,29 @@ class SessionTimeline {
           _closeApprovals();
         }
       case 'system':
-        _notice(id, p['message'] as String? ?? 'Bridge notification');
+        if (!{'init', 'status'}.contains(p['message']?.toString().trim())) {
+          _notice(id, p['message'] as String? ?? 'Bridge notification');
+        }
       case 'session_updated':
         status = objectMap(p['session'])['status'] as String? ?? status;
       default:
         break;
+    }
+    if (status != 'running') {
+      started = null;
+      failure = null;
+      for (final key in _thoughtStarts.keys) {
+        _replace(
+          key,
+          (entry) => entry.copyWith(
+            state: 'complete',
+            result: now.difference(_thoughtStarts[key]!).inSeconds.toString(),
+          ),
+        );
+      }
+      _thoughtStarts.clear();
+    } else {
+      started ??= now;
     }
     lastSeq = event.seq;
     return true;

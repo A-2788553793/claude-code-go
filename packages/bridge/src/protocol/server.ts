@@ -12,6 +12,8 @@ import type { AnthropicMessage, AnthropicRequest, AnthropicResponseBlock, Anthro
 
 export interface AdapterOptions {
   protocol: UpstreamProtocol;
+  diagnostics?: import('../diagnostics.js').Diagnostics;
+  authType?: 'api-key' | 'bearer';
   /** Upstream base URL without trailing `/v1` or `/`; the adapter appends `/v1/chat/completions` or `/v1/responses`. */
   baseUrl: string;
   /** Sent upstream as `Authorization: Bearer <credential>`. Never logged or echoed. */
@@ -27,6 +29,8 @@ export interface ProtocolAdapter {
   url: string;
   /** Use as ANTHROPIC_API_KEY; required on every request via `x-api-key` or `Authorization: Bearer`. */
   token: string;
+  issue?(sessionId: string): string;
+  revoke?(sessionId: string): void;
   close(): Promise<void>;
   /** Swap upstream settings; applies to requests that start afterwards. */
   update(opts: Omit<AdapterOptions, 'fetch' | 'host'>): void;
@@ -35,7 +39,7 @@ export interface ProtocolAdapter {
 export const MAX_BODY_BYTES = 32 * 1024 * 1024;
 const sseHeaders = {'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-accel-buffering': 'no'};
 
-interface UpstreamConfig { protocol: UpstreamProtocol; baseUrl: string; credential: string }
+type UpstreamConfig = Omit<AdapterOptions,'fetch'|'host'>;
 
 export function normalizeBaseUrl(baseUrl: string): string {
   let url = String(baseUrl ?? '').trim();
@@ -47,12 +51,12 @@ export function normalizeBaseUrl(baseUrl: string): string {
 }
 
 function validate(opts: Omit<AdapterOptions, 'fetch' | 'host'>): UpstreamConfig {
-  if (opts.protocol !== 'openai-chat' && opts.protocol !== 'openai-responses') throw new Error(`Unsupported upstream protocol: ${String(opts.protocol)}`);
-  return {protocol: opts.protocol, baseUrl: normalizeBaseUrl(opts.baseUrl), credential: String(opts.credential ?? '')};
+  if (opts.protocol !== 'anthropic' && opts.protocol !== 'openai-chat' && opts.protocol !== 'openai-responses') throw new Error(`Unsupported upstream protocol: ${String(opts.protocol)}`);
+  return {...opts, protocol: opts.protocol, baseUrl: normalizeBaseUrl(opts.baseUrl), credential: String(opts.credential ?? '')};
 }
 
 export function upstreamUrl(config: Pick<UpstreamConfig, 'protocol' | 'baseUrl'>): string {
-  return config.baseUrl + (config.protocol === 'openai-chat' ? '/v1/chat/completions' : '/v1/responses');
+  return config.baseUrl + (config.protocol === 'anthropic' ? '/v1/messages' : config.protocol === 'openai-chat' ? '/v1/chat/completions' : '/v1/responses');
 }
 
 function digest(value: string): Buffer { return createHash('sha256').update(value).digest(); }
@@ -138,81 +142,147 @@ export async function startProtocolAdapter(opts: AdapterOptions): Promise<Protoc
   const host = opts.host ?? '127.0.0.1';
   const token = randomBytes(32).toString('hex');
 
-  async function handleMessages(req: IncomingMessage, res: ServerResponse, raw: Buffer): Promise<void> {
-    let body: AnthropicRequest;
-    try { body = JSON.parse(raw.toString('utf8')) as AnthropicRequest; }
-    catch { sendError(res, 400, anthropicError('invalid_request_error', 'Request body is not valid JSON')); return; }
-    if (!body || typeof body !== 'object' || typeof body.model !== 'string' || !Array.isArray(body.messages)) {
-      sendError(res, 400, anthropicError('invalid_request_error', 'Request must include a model string and a messages array'));
-      return;
-    }
-    const upstream = config; // snapshot: update() only affects later requests
-    const stream = body.stream === true;
-    const payload = upstream.protocol === 'openai-chat' ? toChatRequest(body) : toResponsesRequest(body);
-    const controller = new AbortController();
-    res.on('close', () => { if (!res.writableFinished) controller.abort(); });
-
-    const headers: Record<string, string> = {'content-type': 'application/json', accept: stream ? 'text/event-stream' : 'application/json'};
-    if (upstream.credential) headers.authorization = `Bearer ${upstream.credential}`;
-    let response: Response;
+  const sessions = new Map<string,string>();
+  async function handleMessages(req: IncomingMessage, res: ServerResponse, raw: Buffer, localKey: string): Promise<void> {
+    const upstream = config;
+    const direct = upstream.protocol === 'anthropic';
+    const address = direct ? upstream.baseUrl + req.url : upstreamUrl(upstream);
+    const start = Date.now();
+    let status = 0, failure: string | undefined;
     try {
-      response = await fetchImpl(upstreamUrl(upstream), {method: 'POST', headers, body: JSON.stringify(payload), signal: controller.signal});
-    } catch (error) {
-      if (controller.signal.aborted) return;
-      const message = error instanceof Error ? (error.cause instanceof Error ? `${error.message}: ${error.cause.message}` : error.message) : String(error);
-      sendError(res, 502, anthropicError('api_error', redact(`Upstream request failed: ${message}`, upstream.credential)));
-      return;
-    }
-
-    if (!response.ok) {
-      const text = await response.text().catch(() => '');
-      const mapped = mapError(response.status, redact(upstreamErrorMessage(text, `Upstream returned HTTP ${response.status}`), upstream.credential), response.headers);
-      sendError(res, mapped.status, mapped.body, mapped.headers);
-      return;
-    }
-
-    const isSse = (response.headers.get('content-type') ?? '').includes('text/event-stream');
-    const ctx = {model: body.model, inputTokens: estimateTokens(body)};
-    const convert = upstream.protocol === 'openai-chat' ? chatStreamToAnthropic : responsesStreamToAnthropic;
-
-    if (!isSse) {
-      let json: unknown;
-      try { json = await response.json(); }
-      catch {
-        if (controller.signal.aborted) return;
-        sendError(res, 502, anthropicError('api_error', 'Upstream returned an invalid JSON body'));
+      let body: AnthropicRequest;
+      try { body = JSON.parse(raw.toString('utf8')) as AnthropicRequest; }
+      catch { sendError(res, 400, anthropicError('invalid_request_error', 'Request body is not valid JSON')); return; }
+      if (!body || typeof body !== 'object' || typeof body.model !== 'string' || !Array.isArray(body.messages)) {
+        sendError(res, 400, anthropicError('invalid_request_error', 'Request must include a model string and a messages array'));
         return;
       }
-      const message = upstream.protocol === 'openai-chat' ? chatResponseToAnthropic(json, body.model) : responsesResponseToAnthropic(json, body.model);
-      if (!stream) { sendJson(res, 200, message); return; }
-      // Upstream ignored stream:true; replay the full message as Anthropic events.
+
+      const stream = body.stream === true;
+      const payload = direct ? null : upstream.protocol === 'openai-chat' ? toChatRequest(body) : toResponsesRequest(body);
+      const controller = new AbortController();
+      res.on('close', () => { if (!res.writableFinished) controller.abort(); });
+
+      const headers: Record<string, string> = {'content-type': 'application/json', accept: stream ? 'text/event-stream' : 'application/json'};
+      if (direct) {
+        for (const [name,value] of Object.entries(req.headers)) {
+          if (value && !['host','connection','content-length','authorization','x-api-key','transfer-encoding','accept-encoding'].includes(name))
+            headers[name] = Array.isArray(value) ? value.join(', ') : value;
+        }
+      }
+      if (direct && upstream.authType !== 'bearer') headers['x-api-key'] = upstream.credential;
+      else if (upstream.credential) headers.authorization = `Bearer ${upstream.credential}`;
+      let response: Response;
+      try {
+        response = await fetchImpl(address, {method: 'POST', redirect:'manual', headers, body: direct ? new Uint8Array(raw) : JSON.stringify(payload), signal: controller.signal});
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        const message = error instanceof Error ? (error.cause instanceof Error ? `${error.message}: ${error.cause.message}` : error.message) : String(error);
+        const cause = error instanceof Error ? error.cause : undefined;
+        const code = (cause ?? error) as NodeJS.ErrnoException;
+        failure = [code?.code,message].filter(Boolean).join(' ');
+        sendError(res, 502, anthropicError('api_error', redact(`Upstream request failed: ${message}`, upstream.credential)));
+        return;
+      }
+
+      status = response.status;
+      if (!response.ok) {
+        const text = await response.text().catch(() => '');
+        failure = text || 'HTTP ' + status;
+        const mapped = mapError(response.status, redact(upstreamErrorMessage(text, `Upstream returned HTTP ${response.status}`), upstream.credential), response.headers);
+        sendError(res, mapped.status, mapped.body, mapped.headers);
+        return;
+      }
+
+      const isSse = (response.headers.get('content-type') ?? '').includes('text/event-stream');
+      if (direct && isSse && response.body) {
+        res.writeHead(status, sseHeaders);
+        const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+        let tail = '', stopped = false;
+        try {
+          while (!res.destroyed) {
+            const chunk = await reader.read();
+            if (chunk.done) break;
+            tail += chunk.value;
+            if (/message_stop/.test(tail)) stopped = true;
+            if (/event:\s*error\b/.test(tail)) failure = 'Stream cut ' + tail.slice(tail.lastIndexOf('event:'));
+            tail = tail.slice(-256);
+            await write(res,chunk.value);
+          }
+        } finally { reader.releaseLock(); }
+        if (!stopped && !controller.signal.aborted) failure ??= 'Stream cut';
+        res.end(); return;
+      }
+      const ctx = {model: body.model, inputTokens: estimateTokens(body)};
+      const convert = upstream.protocol === 'openai-chat' ? chatStreamToAnthropic : responsesStreamToAnthropic;
+
+      if (!isSse) {
+        let json: unknown;
+        const text = await response.text();
+        try {
+          json = JSON.parse(text);
+          if (!json || typeof json !== 'object' || Array.isArray(json)) throw new Error('Invalid JSON');
+          if ('error' in json && json.error) {
+            failure = 'Invalid JSON response ' + upstreamErrorMessage(text,'Unknown error');
+            sendError(res,502,anthropicError('api_error',redact(failure,upstream.credential))); return;
+          }
+          if (direct) {
+            sendJson(res,status,json); return;
+          }
+        }
+        catch {
+          if (controller.signal.aborted) return;
+          failure = 'Invalid JSON ' + (response.headers.get('content-type') ?? '') + ' ' + text.slice(0,500);
+          sendError(res, 502, anthropicError('api_error', 'Upstream returned an invalid JSON body'));
+          return;
+        }
+        const message = upstream.protocol === 'openai-chat' ? chatResponseToAnthropic(json, body.model) : responsesResponseToAnthropic(json, body.model);
+        if (!stream) { sendJson(res, 200, message); return; }
+        // Upstream ignored stream:true; replay the full message as Anthropic events.
+        res.writeHead(200, sseHeaders);
+        for (const event of messageToStreamEvents(message)) await write(res, formatSse(event));
+        res.end();
+        return;
+      }
+
+      if (!response.body) { failure='Stream cut'; sendError(res, 502, anthropicError('api_error', 'Upstream returned an empty body')); return; }
+      const source = parseSse(response.body, controller.signal);
+      async function* monitor() {
+        let completed = false;
+        for await (const frame of source) {
+          if (/\[DONE\]|"finish_reason"\s*:\s*"|response\.(completed|incomplete)/.test(frame.data)) completed = true;
+          if (/"error"\s*:\s*\{|response\.failed/.test(frame.data)) failure = 'Stream cut ' + frame.data;
+          yield frame;
+        }
+        if (!completed && !controller.signal.aborted) failure ??= 'Stream cut';
+      }
+      const events = convert(monitor(), ctx);
+
+      if (!stream) {
+        const result = await streamToMessage(events, body.model);
+        if (controller.signal.aborted) return;
+        if (result.type === 'error') sendError(res, statusForErrorType(result.error.type), result);
+        else sendJson(res, 200, result);
+        return;
+      }
+
       res.writeHead(200, sseHeaders);
-      for (const event of messageToStreamEvents(message)) await write(res, formatSse(event));
-      res.end();
-      return;
+      for await (const event of events) {
+        if (res.destroyed) break; // breaking returns the generator, which cancels the upstream body
+        await write(res, formatSse(event));
+      }
+      if (!res.destroyed) res.end();
+    } catch (error) {
+      failure = 'Stream cut ' + String(error);
+      throw error;
+    } finally {
+      if (status || failure) upstream.diagnostics?.record(sessions.get(localKey),address,start,status,failure,upstream.credential);
     }
-
-    if (!response.body) { sendError(res, 502, anthropicError('api_error', 'Upstream returned an empty body')); return; }
-    const events = convert(parseSse(response.body, controller.signal), ctx);
-
-    if (!stream) {
-      const result = await streamToMessage(events, body.model);
-      if (controller.signal.aborted) return;
-      if (result.type === 'error') sendError(res, statusForErrorType(result.error.type), result);
-      else sendJson(res, 200, result);
-      return;
-    }
-
-    res.writeHead(200, sseHeaders);
-    for await (const event of events) {
-      if (res.destroyed) break; // breaking returns the generator, which cancels the upstream body
-      await write(res, formatSse(event));
-    }
-    if (!res.destroyed) res.end();
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    if (!isAuthorized(req.headers, token)) {
+    const key = String(req.headers['x-api-key'] ?? req.headers.authorization?.replace(/^Bearer\s+/i,'') ?? '');
+    if (!isAuthorized(req.headers, token) && !sessions.has(key)) {
       req.resume();
       sendError(res, 401, anthropicError('authentication_error', 'Invalid or missing API key for the local protocol adapter'));
       return;
@@ -233,14 +303,14 @@ export async function startProtocolAdapter(opts: AdapterOptions): Promise<Protoc
       } else res.destroy();
       return;
     }
-    if (route === '/v1/messages/count_tokens') {
+    if (config.protocol !== 'anthropic' && route === '/v1/messages/count_tokens') {
       let body: AnthropicRequest;
       try { body = JSON.parse(raw.toString('utf8')) as AnthropicRequest; }
       catch { sendError(res, 400, anthropicError('invalid_request_error', 'Request body is not valid JSON')); return; }
       sendJson(res, 200, {input_tokens: estimateTokens(body ?? {})});
       return;
     }
-    await handleMessages(req, res, raw);
+    await handleMessages(req, res, raw, key);
   }
 
   const server = createServer((req, res) => {
@@ -261,6 +331,8 @@ export async function startProtocolAdapter(opts: AdapterOptions): Promise<Protoc
   return {
     url: `http://${urlHost}:${port}`,
     token,
+    issue(id) { const key = randomBytes(32).toString('hex'); sessions.set(key,id); return key; },
+    revoke(id) { for (const [key,value] of sessions) if (value === id) sessions.delete(key); config.diagnostics?.reset(id); },
     update(next) { config = validate(next); },
     close() {
       return new Promise<void>(resolve => {

@@ -1,7 +1,7 @@
 // Loose shapes for the subset of the Anthropic Messages API the adapter understands.
 // Unknown fields are tolerated everywhere; the translators only read what they need.
 
-export type UpstreamProtocol = 'openai-chat' | 'openai-responses';
+export type UpstreamProtocol = 'anthropic' | 'openai-chat' | 'openai-responses';
 
 export interface AnthropicTextBlock { type: 'text'; text: string }
 export interface AnthropicImageBlock {

@@ -128,14 +128,15 @@ export class SessionStore {
     return {...s};
   }
   /** Without a title the session is auto-titled from its first user message. */
+  defaults: () => Pick<Session,'model'|'permissionMode'> = () => ({});
   create(cwd: string, mode: Mode, title?: string): Session {
     const now = new Date().toISOString();
     const explicit = title?.trim() ? this.redactor.text(title.trim()) : undefined;
-    const s: Session = {id: randomUUID(), cwd, mode, title: explicit ?? '', ...(explicit ? {} : {autoTitle: true}), status: 'idle', createdAt: now, updatedAt: now};
+    const s: Session = {...this.defaults(), id: randomUUID(), cwd, mode, title: explicit ?? '', ...(explicit ? {} : {autoTitle: true}), status: 'idle', createdAt: now, updatedAt: now};
     this.sessions.set(s.id, s); this.events.set(s.id, []); this.sequences.set(s.id, 0); this.fileLines.set(s.id, 0); this.persist();
     this.append(s.id, 'session_updated', {session: s}); return {...s};
   }
-  update(id: string, patch: Partial<Pick<Session, 'mode' | 'status' | 'claudeSessionId' | 'claudeSessionConfirmed' | 'title' | 'autoTitle' | 'transcriptOffset'>>): Session {
+  update(id: string, patch: Partial<Pick<Session, 'mode' | 'status' | 'claudeSessionId' | 'claudeSessionConfirmed' | 'title' | 'model' | 'previousModel' | 'permissionMode' | 'autoTitle' | 'transcriptOffset'>>): Session {
     const s = {...this.get(id), ...patch, updatedAt: new Date().toISOString()};
     sessionSchema.parse(s); this.sessions.set(id, s); this.persist();
     this.append(id, 'session_updated', {session: s}); return {...s};

@@ -36,3 +36,45 @@ String tr(
   englishTemplate,
   parameters,
 );
+
+const failureLabels = <String, (String, String)>{
+  'HTTP_400': (
+    'Model or parameters rejected',
+    'Check the model name and parameters.',
+  ),
+  'HTTP_401': ('Invalid or expired key', 'Check your API key.'),
+  'HTTP_402': (
+    'Payment required',
+    'Check your balance and account permissions.',
+  ),
+  'HTTP_403': (
+    'Access denied or IP restricted',
+    'Check your balance and account permissions.',
+  ),
+  'HTTP_404': (
+    'Address or model not found',
+    'Check the address, /v1 and model name.',
+  ),
+  'HTTP_413': ('Conversation too long', 'Start a new session.'),
+  'HTTP_429': (
+    'Rate or usage limit reached',
+    'Wait before retrying or check your quota.',
+  ),
+  'HTTP_529': ('Upstream overloaded', 'Try again later.'),
+  'HTTP_5xx': ('Provider service error', 'Try again later.'),
+  'NET_DNS': ('Domain lookup failed', 'Check the domain and network.'),
+  'NET_REFUSED': ('Connection refused', 'Check the address and port.'),
+  'NET_TIMEOUT': ('Request timed out', 'Check the network and retry.'),
+  'NET_TLS': ('Certificate error', 'Check the certificate and device time.'),
+  'RELAY_HTML': ('Provider returned a web page', 'Check the API address.'),
+  'RELAY_BAD_JSON': (
+    'Invalid response format',
+    'Check the API address and protocol.',
+  ),
+  'STREAM_CUT': ('Response interrupted', 'Check the network and retry.'),
+  'quota': (
+    'Insufficient balance or quota',
+    'Check your balance and account permissions.',
+  ),
+  'UNKNOWN': ('Request failed', 'Check the details and connection settings.'),
+};

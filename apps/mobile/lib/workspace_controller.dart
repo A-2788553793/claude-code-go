@@ -219,6 +219,8 @@ class WorkspaceController extends ChangeNotifier {
   void _nativeEvent(JsonMap event) {
     final payload = objectMap(event['payload']);
     switch (event['type']) {
+      case 'output_error':
+        error = 'Could not export a file. Check storage space and permissions.';
       case 'bootstrap':
         bootstrap = RuntimeBootstrap(payload);
       case 'runtime':
@@ -685,9 +687,23 @@ class WorkspaceController extends ChangeNotifier {
     _notify();
   }
 
+  final _unsupportedAuto = <String>{};
+  String get _providerKey =>
+      '${profile.id}/${profile.protocol}/${profile.baseUrl}';
+  bool get autoUnavailable => _unsupportedAuto.contains(_providerKey);
+
   void _apply(BridgeEvent event) {
     if (event.sessionId != selectedSessionId) return;
     if (!_timeline(event.sessionId).apply(event)) return;
+    if (event.type == 'permission_mode' &&
+        event.payload['unavailable'] == 'auto') {
+      _unsupportedAuto.add(_providerKey);
+    }
+    if (profile.managedRuntime && event.type == 'generated_files') {
+      unawaited(
+        native.invoke('syncOutput').catchError((_) => <String, dynamic>{}),
+      );
+    }
     if (event.type == 'session_updated') {
       final updated = GoSession.fromJson(objectMap(event.payload['session']));
       sessions = [
@@ -856,16 +872,35 @@ class WorkspaceController extends ChangeNotifier {
       await _client!.interrupt(selectedSessionId!);
     }
   });
+  Future<void> changeSession({String? model, String? permissionMode}) =>
+      _guard(() async {
+        final active = _client, id = selectedSessionId;
+        if (active == null || id == null) return;
+        final updated = await active.change(id, {
+          'model': ?model,
+          'permissionMode': ?permissionMode,
+        });
+        if (active != _client || _disposed) return;
+        sessions = [for (final s in sessions) s.id == id ? updated : s];
+        if (model != null) await rememberModel(profile, model);
+      });
+  SessionMode? switching;
   Future<void> switchMode(SessionMode mode) async => _guard(() async {
-    if (_client == null || selectedSessionId == null) return;
-    final client = _client!;
-    final updated = await client.switchMode(selectedSessionId!, mode);
-    if (_client != client || _disposed) return;
-    sessions = [
-      for (final s in sessions)
-        if (s.id == updated.id) updated else s,
-    ];
-    await selectSession(updated.id);
+    switching = mode;
+    _notify();
+    try {
+      if (_client == null || selectedSessionId == null) return;
+      final client = _client!;
+      final updated = await client.switchMode(selectedSessionId!, mode);
+      if (_client != client || _disposed) return;
+      sessions = [
+        for (final s in sessions)
+          if (s.id == updated.id) updated else s,
+      ];
+      await selectSession(updated.id);
+    } finally {
+      switching = null;
+    }
   });
   Future<void> approve(
     ChatEntry entry,

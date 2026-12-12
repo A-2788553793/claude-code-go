@@ -157,6 +157,14 @@ class BridgeClient {
           body: {'title': title.trim()},
         ),
       );
+  Future<GoSession> change(String id, JsonMap patch) async =>
+      GoSession.fromJson(
+        await request('PATCH', '/v1/sessions/$id', body: patch),
+      );
+  Future<List<JsonMap>> recentRequests() async =>
+      ((await request('GET', '/v1/diagnostics/requests'))['requests'] as List)
+          .map(objectMap)
+          .toList();
   Future<void> deleteSession(String id) async {
     await request('DELETE', '/v1/sessions/$id');
   }
@@ -191,7 +199,11 @@ class BridgeClient {
       body: {
         'requestId': requestId,
         'allow': allow,
-        'updatedInput': ?updatedInput,
+        if (updatedInput?['_plan'] == true) ...{
+          'mode': ?updatedInput?['mode'],
+          'feedback': ?updatedInput?['feedback'],
+        } else
+          'updatedInput': ?updatedInput,
       },
     );
   }

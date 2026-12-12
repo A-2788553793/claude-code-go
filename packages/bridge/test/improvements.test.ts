@@ -16,7 +16,7 @@ import type {AdapterOptions, ProtocolAdapter} from '../src/protocol/index.js';
 
 const token = 'test-bridge-token-0000000000';
 const headers = {authorization: 'Bearer ' + token};
-const profile = {baseUrl: 'https://relay.example.test/v1/', authType: 'api-key' as const, model: 'relay-model', credential: '  relay-secret-credential \n', permissionMode: 'default' as const};
+const profile = {localForward:false, baseUrl: 'https://relay.example.test/v1/', authType: 'api-key' as const, model: 'relay-model', credential: '  relay-secret-credential \n', permissionMode: 'default' as const};
 
 class MockQuery implements SdkQuery {
   private values: unknown[] = []; private wake?: () => void; private ended = false;
@@ -114,7 +114,7 @@ test('OpenAI profiles run the CLI through the loopback adapter, which never sees
   assert.ok(!JSON.stringify(env).includes('relay-secret-credential'));
   f.queries[0]!.query.end(); await until(() => f.store.get(id).status === 'idle');
   await f.request('PUT', '/v1/config', {...profile, protocol: 'openai-chat', credential: 'rotated-credential'});
-  assert.deepEqual(updates.at(-1), {protocol: 'openai-chat', baseUrl: 'https://relay.example.test', credential: 'rotated-credential'});
+  assert.deepEqual(updates.at(-1), {authType:'bearer',diagnostics:f.config.diagnostics,protocol: 'openai-chat', baseUrl: 'https://relay.example.test', credential: 'rotated-credential'});
   await f.request('POST', '/v1/sessions/' + id + '/messages', {text: 'again'}); assert.equal(started.length, 1);
   f.queries[1]!.query.end(); await until(() => f.store.get(id).status === 'idle');
   await f.app.close(); assert.equal(closed, 1);
@@ -218,9 +218,10 @@ test('terminal output is coalesced and concurrent terminal attaches share one st
   const id = await f.create('cli');
   const [a, b] = await Promise.all([f.executor.terminal(id), f.executor.terminal(id)]);
   assert.equal(a, b); assert.equal(f.spawns.length, 1);
+  f.spawns[0]!.pty.output('\x1b[?1049h');
   for (const part of ['a', 'b', 'c']) f.spawns[0]!.pty.output(part);
   await until(() => f.store.replay(id).events.some(e => e.type === 'terminal_output'));
-  assert.deepEqual(f.store.replay(id).events.filter(e => e.type === 'terminal_output').map(e => e.payload.data), ['abc']);
+  assert.deepEqual(f.store.replay(id).events.filter(e => e.type === 'terminal_output').map(e => e.payload.data), ['\x1b[?1049habc']);
   await f.executor.interrupt(id);
 });
 

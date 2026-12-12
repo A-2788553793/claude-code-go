@@ -7,7 +7,7 @@ import java.io.File
 data class RuntimeConfig(val rootfsPath: String?, val bridgePath: String, val bridgeToken: String,
     val port: Int, val nodePath: String, val prootPath: String?, val home: String,
     val loaderPath: String? = null, val claudePath: String? = null, val workspace: String? = null,
-    val dnsFile: String? = null, val dnsGuestPath: String = "/etc/resolv.conf", val networkWarning: String? = null) {
+    val dnsFile: String? = null, val dnsGuestPath: String = "/etc/resolv.conf", val networkWarning: String? = null, val output: String? = null) {
     fun toJson() = JSONObject().put("rootfsPath", rootfsPath).put("bridgePath", bridgePath).put("bridgeToken", bridgeToken)
         .put("port", port).put("nodePath", nodePath).put("prootPath", prootPath).put("home", home)
         .put("loaderPath", loaderPath).put("claudePath", claudePath).put("workspace", workspace)
@@ -17,6 +17,7 @@ data class RuntimeConfig(val rootfsPath: String?, val bridgePath: String, val br
         val cmd = mutableListOf(prootPath!!, "--link2symlink", "--kill-on-exit", "-0", "-r", rootfsPath,
             "-b", "/dev", "-b", "/proc", "-b", "/sys", "-b", "$home:/claude-code-go")
         workspace?.let { cmd.addAll(listOf("-b", "$it:/workspace")) }
+        output?.let { cmd.addAll(listOf("-b", "$it:/output")) }
         dnsFile?.let { cmd.addAll(listOf("-b", "$it:$dnsGuestPath")) }
         cmd.addAll(listOf("-w", if (workspace != null) "/workspace" else "/claude-code-go", executable))
         return cmd + arguments
@@ -50,7 +51,7 @@ data class RuntimeConfig(val rootfsPath: String?, val bridgePath: String, val br
             val dns = installer.prepareDns(root)
             return RuntimeConfig(root.path, manifest.bridge, RpcPolicy.token(token), RpcPolicy.port(port), manifest.node,
                 File(nativeDir, manifest.proot).path, installer.store.home.path, File(nativeDir, manifest.loader).path,
-                manifest.claude, installer.store.workspace.path, dns.hostFile, dns.guestPath, dns.warning)
+                manifest.claude, installer.store.workspace.path, dns.hostFile, dns.guestPath, dns.warning, installer.store.output.path)
         }
         fun from(args: Map<*, *>, filesDir: File): RuntimeConfig {
             fun optional(name: String) = (args[name] as? String)?.takeIf { it.isNotBlank() }

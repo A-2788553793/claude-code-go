@@ -1,0 +1,5 @@
+<paths>
+    <files-path name="workspace" path="runtime/workspace/" />
+    <files-path name="output" path="runtime/output/" />
+    <external-path name="downloads" path="Download/Claude-code-go/" />
+</paths>

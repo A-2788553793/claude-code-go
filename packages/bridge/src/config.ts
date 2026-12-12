@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
-import { BridgeError, DEFAULT_MODEL } from './types.js';
+import { BridgeError, DEFAULT_MODEL, permissionSchema, type Session } from './types.js';
+import { Diagnostics } from './diagnostics.js';
 import { Redactor } from './security.js';
 import type { ProtocolAdapter, AdapterOptions } from './protocol/index.js';
 
@@ -36,7 +37,8 @@ const settingsShape = {
   /** Background model for titles and summaries; empty means the main model. */
   smallModel: z.string().trim().max(200).optional().transform(value => value || undefined),
   claudeExecutable: z.string().trim().min(1).max(4096).optional(),
-  permissionMode: z.enum(['default', 'acceptEdits']).default('default'),
+  permissionMode: permissionSchema.default('default'),
+  localForward: z.boolean().default(true), confirmPhone: z.boolean().default(true),
 };
 /** OpenAI-compatible upstreams only accept Bearer credentials. */
 const forceBearer = <T extends {protocol: Protocol; authType: 'api-key' | 'bearer'}>(value: T): T =>
@@ -96,11 +98,12 @@ export class ConfigManager {
       throw new BridgeError('CONFIG_WRITE_FAILED', 'Bridge profile could not be saved (' + diagnostic + ')', 500);
     } finally {if (created) {try {unlinkSync(temp);} catch { /* keep the original error */ }}}
     this.profile = settings; this.credential = credential;
-    if (this.adapter && settings.protocol !== 'anthropic') this.adapter.update(this.adapterOptions());
+    if (this.adapter) this.adapter.update(this.adapterOptions());
     return this.publicProfile();
   }
+  readonly diagnostics = new Diagnostics();
   private adapterOptions(): Omit<AdapterOptions, 'fetch' | 'host'> {
-    return {protocol: this.profile.protocol as AdapterOptions['protocol'], baseUrl: this.profile.baseUrl, credential: this.credential!};
+    return {diagnostics: this.diagnostics, authType: this.profile.authType, protocol: this.profile.protocol, baseUrl: this.profile.baseUrl, credential: this.credential!};
   }
   /**
    * Starts (or reuses) the loopback protocol adapter that OpenAI-compatible profiles need.
@@ -108,7 +111,7 @@ export class ConfigManager {
    */
   async prepare(): Promise<void> {
     if (!this.credential) throw new BridgeError('CONFIG_REQUIRED', 'Submit profile credentials before starting an executor', 409);
-    if (this.profile.protocol === 'anthropic') return;
+    if (this.profile.protocol === 'anthropic' && !this.profile.localForward) return;
     if (this.adapter) { this.adapter.update(this.adapterOptions()); return; }
     this.adapterStarting ??= this.startAdapter(this.adapterOptions()).finally(() => { this.adapterStarting = undefined; });
     try { this.adapter = await this.adapterStarting; }
@@ -116,23 +119,36 @@ export class ConfigManager {
     this.redactor.add(this.adapter.token);
     this.adapter.update(this.adapterOptions());
   }
+  private sessionKeys = new Map<string,string>();
+  revoke(id: string): void {
+    this.adapter?.revoke?.(id);
+    const key = this.sessionKeys.get(id);
+    if (key) this.redactor.remove(key);
+    this.sessionKeys.delete(id);
+  }
   async close(): Promise<void> {
     const adapter = this.adapter ?? await this.adapterStarting?.catch(() => undefined);
     this.adapter = undefined;
     await adapter?.close();
   }
   /** Endpoint and credential the child CLI actually talks to. */
-  private target(): {baseUrl: string; key: 'ANTHROPIC_API_KEY' | 'ANTHROPIC_AUTH_TOKEN'; value: string} {
+  private target(session?: Session): {baseUrl: string; key: 'ANTHROPIC_API_KEY' | 'ANTHROPIC_AUTH_TOKEN'; value: string} {
     if (!this.credential) throw new BridgeError('CONFIG_REQUIRED', 'Submit profile credentials before starting an executor', 409);
-    if (this.profile.protocol === 'anthropic') {
+    if (this.profile.protocol === 'anthropic' && !this.profile.localForward) {
       return {baseUrl: this.profile.baseUrl, key: this.profile.authType === 'api-key' ? 'ANTHROPIC_API_KEY' : 'ANTHROPIC_AUTH_TOKEN', value: this.credential};
     }
     if (!this.adapter) throw new BridgeError('ADAPTER_FAILED', 'Local protocol adapter is not running', 500);
-    return {baseUrl: this.adapter.url, key: 'ANTHROPIC_API_KEY', value: this.adapter.token};
+    let value = this.adapter.token;
+    if (session && this.adapter.issue) {
+      value = this.sessionKeys.get(session.id) ?? this.adapter.issue(session.id);
+      this.sessionKeys.set(session.id,value);
+      this.redactor.add(value);
+    }
+    return {baseUrl: this.adapter.url, key:'ANTHROPIC_API_KEY',value};
   }
   /** Model routing: relays often serve one model, so the CLI's Haiku/Sonnet/Opus aliases follow the profile. */
-  private modelEnv(): Record<string, string> {
-    const {model, smallModel, baseUrl, protocol} = this.profile;
+  private modelEnv(model = this.profile.model): Record<string, string> {
+    const {smallModel, baseUrl, protocol} = this.profile;
     const official = protocol === 'anthropic' && baseUrl === OFFICIAL_BASE_URL;
     if (official && !smallModel) return {};
     const small = smallModel ?? model;
@@ -141,17 +157,17 @@ export class ConfigManager {
       ...(official ? {} : {ANTHROPIC_DEFAULT_SONNET_MODEL: model, ANTHROPIC_DEFAULT_OPUS_MODEL: model}),
     };
   }
-  executionEnv(): Record<string, string> {
-    const target = this.target();
+  executionEnv(session?: Session): Record<string, string> {
+    const target = this.target(session);
     const env: Record<string, string> = {};
     for (const [key, value] of Object.entries(this.env)) if (value !== undefined && !isInheritedAuthKey(key)) env[key] = value;
-    return {...env, ...this.modelEnv(), ANTHROPIC_BASE_URL: target.baseUrl, [target.key]: target.value};
+    return {...env, ...this.modelEnv(session?.model), ANTHROPIC_BASE_URL: target.baseUrl, [target.key]: target.value};
   }
-  sdkEnv(): Record<string, string | undefined> {
+  sdkEnv(session?: Session): Record<string, string | undefined> {
     // Explicit undefined values also clear keys if an SDK release merges process.env.
     const cleared: Record<string, undefined> = {};
     for (const key of new Set([...Object.keys(process.env), ...Object.keys(this.env)])) if (isInheritedAuthKey(key)) cleared[key] = undefined;
-    return {...cleared, ...this.executionEnv()};
+    return {...cleared, ...this.executionEnv(session)};
   }
   /** The phone MCP server is registered only when the Android RPC channel exists. */
   phoneMcp(): {type: 'stdio'; command: string; args: string[]; env: Record<string, string>} | undefined {

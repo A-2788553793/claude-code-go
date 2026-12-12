@@ -6,6 +6,8 @@ import 'localization.dart';
 /// (packages/bridge/src/server.ts). Raw Bridge messages are English-only and
 /// never say which field failed, so known codes are shown from these instead.
 const bridgeErrorTemplates = <String, String>{
+  'MODEL_UNAVAILABLE': 'Model switching is unavailable.',
+  'MODE_UNAVAILABLE': 'This connection does not support this mode.',
   'AUTH_REQUIRED':
       'The Bridge rejected the access token. Restart the runtime or check the Bridge token.',
   'ORIGIN_DENIED': 'The Bridge only accepts requests from this device.',

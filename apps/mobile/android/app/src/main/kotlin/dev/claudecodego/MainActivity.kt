@@ -44,6 +44,22 @@ class MainActivity : FlutterActivity() {
         fun number(key: String, fallback: Int) = (args[key] as? Number)?.toInt() ?: fallback
         try {
             when(call.method) {
+                "outputStatus" -> control(result) { NativeHub.output.status() }
+                "syncOutput" -> {
+                    worker.execute { NativeHub.output.sync() }
+                    result.success(emptyMap<String,Any>())
+                }
+                "requestStorage" -> {
+                    if (Build.VERSION.SDK_INT >= 30) startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,android.net.Uri.parse("package:$packageName")))
+                    else requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE,Manifest.permission.READ_EXTERNAL_STORAGE),9003)
+                    result.success(emptyMap<String,Any>())
+                }
+                "listOutput" -> control(result) { FileOpener.listOutput(text("path")) }
+                "statFiles" -> control(result) { (args["paths"] as? List<*>)?.filterIsInstance<String>()?.associateWith { FileOpener.resolve(it) != null } }
+                "openFile","shareFile","openOutput","openUrl" -> {
+                    FileOpener.launch(this,call.method,text("path"))
+                    result.success(emptyMap<String,Any>())
+                }
                 "capabilities" -> result.success(NativeHub.capabilities())
                 "requestNotificationPermission" -> requestNotificationPermission(result)
                 // Runtime/install control touches the disk (manifest, rootfs checks, DNS file, state
@@ -122,6 +138,10 @@ class MainActivity : FlutterActivity() {
         methods?.setMethodCallHandler(null); events?.setStreamHandler(null); NativeHub.eventSink = null
         methods = null; events = null
         super.cleanUpFlutterEngine(flutterEngine)
+    }
+    override fun onResume() {
+        super.onResume()
+        worker.execute { NativeHub.output.sync() }
     }
     override fun onDestroy() { worker.shutdown(); controlExecutor.shutdown(); super.onDestroy() }
     private companion object { const val NOTIFICATION_PERMISSION_REQUEST = 4201 }

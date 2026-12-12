@@ -30,7 +30,19 @@ class _TerminalPaneState extends State<TerminalPane> {
   final FocusNode focus = FocusNode();
   BridgeSocket? socket;
   StreamSubscription<Object?>? subscription;
-  Timer? retry;
+  Timer? retry, fallback;
+  bool masked = true;
+  void _startMask() {
+    masked = true;
+    fallback?.cancel();
+    fallback = Timer(const Duration(seconds: 5), _ready);
+  }
+
+  void _ready() {
+    fallback?.cancel();
+    if (mounted && masked) setState(() => masked = false);
+  }
+
   int generation = 0, attempts = 0, cols = 80, rows = 24;
   bool connected = false, exited = false, ctrl = false;
   String status = 'Starting terminal…';
@@ -73,6 +85,7 @@ class _TerminalPaneState extends State<TerminalPane> {
   }
 
   Future<void> _connect() async {
+    _startMask();
     final current = ++generation;
     connected = false;
     if (mounted) {
@@ -95,8 +108,18 @@ class _TerminalPaneState extends State<TerminalPane> {
           if (!mounted || current != generation) return;
           try {
             final event = objectMap(jsonDecode(raw as String));
+            if (event['type'] == 'starting') setState(_startMask);
+            if (event['type'] == 'ready' ||
+                event['type'] == 'exit' ||
+                event['type'] == 'error') {
+              _ready();
+            }
             if (event['type'] == 'output') {
-              terminal.write(event['data'] as String? ?? '');
+              final data = event['data'] as String? ?? '';
+              if (data.startsWith('\x1b[?1049h')) {
+                terminal.write('\x1b[2J\x1b[3J\x1b[H');
+              }
+              terminal.write(data);
             }
             if (event['type'] == 'exit') {
               exited = true;
@@ -196,12 +219,23 @@ class _TerminalPaneState extends State<TerminalPane> {
   }
 
   void _send(String data) {
-    if (!connected || exited) return;
+    if (!connected || exited || masked) return;
     socket?.send({'type': 'input', 'data': data});
   }
 
   @override
-  Widget build(BuildContext context) => Column(
+  Widget build(BuildContext context) => Stack(
+    fit: StackFit.expand,
+    children: [
+      IgnorePointer(ignoring: masked, child: _terminal(context)),
+      if (masked)
+        ColoredBox(
+          color: GoColors.background,
+          child: Center(child: Text(tr(context, 'Starting CLI…'))),
+        ),
+    ],
+  );
+  Widget _terminal(BuildContext context) => Column(
     children: [
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
@@ -319,6 +353,7 @@ class _TerminalPaneState extends State<TerminalPane> {
     retry?.cancel();
     unawaited(subscription?.cancel());
     unawaited(socket?.close());
+    fallback?.cancel();
     focus.dispose();
     super.dispose();
   }

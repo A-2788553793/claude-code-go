@@ -17,7 +17,33 @@ enum ModelCatalogFailure {
 
 /// A model-list request failure with an English template for `tr()`.
 class ModelCatalogException implements Exception {
-  const ModelCatalogException(this.failure, {this.statusCode});
+  const ModelCatalogException(
+    this.failure, {
+    this.statusCode,
+    this.code,
+    this.quota = false,
+  });
+  final String? code;
+  final bool quota;
+  JsonMap get diagnostic {
+    final value =
+        code ??
+        (statusCode != null
+            ? 'HTTP_$statusCode'
+            : failure == ModelCatalogFailure.notJson
+            ? 'RELAY_BAD_JSON'
+            : 'UNKNOWN');
+    return {
+      'code': value,
+      'category': quota
+          ? 'quota'
+          : value.startsWith('HTTP_5') && statusCode != 529
+          ? 'HTTP_5xx'
+          : value,
+      'status': statusCode,
+    };
+  }
+
   final ModelCatalogFailure failure;
   final int? statusCode;
 
@@ -129,26 +155,54 @@ class ModelCatalog {
     try {
       response = await _http.get(uri, headers: headers).timeout(timeout);
     } on TimeoutException {
-      throw const ModelCatalogException(ModelCatalogFailure.network);
-    } on http.ClientException {
-      throw const ModelCatalogException(ModelCatalogFailure.network);
+      throw const ModelCatalogException(
+        ModelCatalogFailure.network,
+        code: 'NET_TIMEOUT',
+      );
     } catch (e) {
       // SocketException / HandshakeException and friends (dart:io is not
       // imported so the class stays usable from tests on any platform).
       if (e is ModelCatalogException) rethrow;
-      throw const ModelCatalogException(ModelCatalogFailure.network);
+      final msg = e.toString().toLowerCase();
+      throw ModelCatalogException(
+        ModelCatalogFailure.network,
+        code: msg.contains('host lookup') || msg.contains('dns')
+            ? 'NET_DNS'
+            : msg.contains('refused')
+            ? 'NET_REFUSED'
+            : msg.contains('certificate') || msg.contains('handshake')
+            ? 'NET_TLS'
+            : msg.contains('timed out')
+            ? 'NET_TIMEOUT'
+            : 'UNKNOWN',
+      );
     }
     final status = response.statusCode;
+    final body = utf8.decode(response.bodyBytes, allowMalformed: true);
+    final quota = RegExp(
+      'quota|balance|余额|额度',
+      caseSensitive: false,
+    ).hasMatch(body);
+    final code =
+        RegExp('<html|<!doctype html', caseSensitive: false).hasMatch(body)
+        ? 'RELAY_HTML'
+        : status >= 200 && status < 300
+        ? 'RELAY_BAD_JSON'
+        : null;
     if (status == 401 || status == 403) {
       throw ModelCatalogException(
         ModelCatalogFailure.unauthorized,
         statusCode: status,
+        quota: quota,
+        code: code,
       );
     }
     if (status == 404 || status == 405) {
       throw ModelCatalogException(
         ModelCatalogFailure.notSupported,
         statusCode: status,
+        quota: quota,
+        code: code,
       );
     }
     Object? decoded;
@@ -160,15 +214,24 @@ class ModelCatalog {
             ? ModelCatalogFailure.notJson
             : ModelCatalogFailure.http,
         statusCode: status,
+        quota: quota,
+        code: code,
       );
     }
     if (status < 200 || status >= 300) {
-      throw ModelCatalogException(ModelCatalogFailure.http, statusCode: status);
+      throw ModelCatalogException(
+        ModelCatalogFailure.http,
+        statusCode: status,
+        quota: quota,
+        code: code,
+      );
     }
     if (decoded is! Map) {
       throw ModelCatalogException(
         ModelCatalogFailure.notJson,
         statusCode: status,
+        quota: quota,
+        code: code,
       );
     }
     return decoded.map((key, value) => MapEntry(key.toString(), value));

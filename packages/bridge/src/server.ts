@@ -6,6 +6,7 @@ import { createHmac } from 'node:crypto';
 import { resolve } from 'node:path';
 import { z } from 'zod';
 import { authenticated, checkOrigin, Redactor } from './security.js';
+import { permissionSchema } from './types.js';
 import { ConfigManager, configInputSchema, type AdapterStarter } from './config.js';
 import { Executor } from './executor.js';
 import { SessionStore } from './store.js';
@@ -77,6 +78,7 @@ export async function createBridge(options: BridgeOptions) {
   });
   app.get('/v1/health', async () => ({ok: true, version: BRIDGE_VERSION, capabilities: {desktop: true, cli: !!ptyFactory, phone: !!config.phoneMcp(),
     protocols: ['anthropic', 'openai-chat', 'openai-responses']}}));
+  app.get('/v1/diagnostics/requests',async () => ({requests:config.diagnostics.requests}));
   app.get('/v1/config', async () => config.publicProfile());
   app.put('/v1/config', async request => config.update(configInputSchema.parse(request.body)));
   app.get('/v1/sessions', async () => ({sessions: store.list()}));
@@ -87,8 +89,12 @@ export async function createBridge(options: BridgeOptions) {
   });
   app.get('/v1/sessions/:id', async request => store.get(idSchema.parse(request.params).id));
   app.patch('/v1/sessions/:id', async request => {
-    const {title} = z.object({title: z.string().trim().min(1).max(200)}).strict().parse(request.body);
-    return store.rename(idSchema.parse(request.params).id, title);
+    const id = idSchema.parse(request.params).id;
+    const {title,...patch} = z.object({title:z.string().trim().min(1).max(200).optional(),
+      model:z.string().trim().min(1).max(200).optional(),permissionMode:permissionSchema.optional()}).strict()
+      .refine(value => Object.keys(value).length > 0).parse(request.body);
+    const session = await executor.change(id,patch);
+    return title ? store.rename(id,title) : session;
   });
   app.delete('/v1/sessions/:id', async request => {await executor.remove(idSchema.parse(request.params).id); return {ok: true};});
   app.post('/v1/sessions/:id/messages', async request => {
@@ -102,8 +108,8 @@ export async function createBridge(options: BridgeOptions) {
     return executor.switchMode(idSchema.parse(request.params).id, mode);
   });
   app.post('/v1/sessions/:id/approvals', async request => {
-    const {requestId, allow, updatedInput} = z.object({requestId: uuid, allow: z.boolean(), updatedInput: z.record(z.string(), z.unknown()).optional()}).strict().parse(request.body);
-    executor.approve(idSchema.parse(request.params).id, requestId, allow, updatedInput); return {ok: true};
+    const {requestId, allow, updatedInput, mode, feedback} = z.object({mode:z.enum(['default','acceptEdits']).optional(),feedback:z.string().max(10000).optional(),requestId: uuid, allow: z.boolean(), updatedInput: z.record(z.string(), z.unknown()).optional()}).strict().parse(request.body);
+    await executor.answer(idSchema.parse(request.params).id, requestId, allow, updatedInput, mode, feedback); return {ok: true};
   });
   app.get('/v1/sessions/:id/events', async request => {
     const {after} = z.object({after: afterSchema}).parse(request.query);
@@ -133,12 +139,13 @@ export async function createBridge(options: BridgeOptions) {
     let ready = false, dead = false;
     let processHandle: Awaited<ReturnType<Executor['terminal']>> | undefined;
     const handler = (event: BridgeEvent) => {
-      if (event.type === 'terminal_output') send(socket, {type: 'output', data: event.payload.data});
+      if (event.type === 'terminal_start') send(socket,{type:'starting'});
       if (event.type === 'terminal_exit') {ready = false; send(socket, {type: 'exit', exitCode: event.payload.exitCode}); socket.close(1000, 'Executor exited');}
     };
+    let subscription: {dispose(): void} | undefined;
     const detach = executor.attach(id);
-    socket.on('close', () => {dead = true; detach(); store.emitter.off(id, handler);});
-    socket.on('error', () => {dead = true; detach(); store.emitter.off(id, handler);});
+    socket.on('close', () => {dead = true; subscription?.dispose(); detach(); store.emitter.off(id, handler);});
+    socket.on('error', () => {dead = true; subscription?.dispose(); detach(); store.emitter.off(id, handler);});
     socket.on('message', raw => {
       try {
         if (!ready) throw new BridgeError('TERMINAL_NOT_READY', 'Wait for terminal attachment');
@@ -148,9 +155,15 @@ export async function createBridge(options: BridgeOptions) {
       } catch (error) { send(socket, {type: 'error', error: {code: error instanceof BridgeError ? error.code : 'VALIDATION_ERROR', message: 'Terminal frame rejected'}}); }
     });
     store.emitter.on(id, handler);
-    const previous = store.replay(id).events.filter(event => event.type === 'terminal_output').slice(-128);
-    for (const event of previous) send(socket, {type: 'output', data: event.payload.data});
-    void executor.terminal(id).then(handle => {processHandle = handle; ready = true; if (dead) store.emitter.off(id, handler);}).catch(error => {
+    void executor.terminal(id).then(handle => {
+      if (dead) return;
+      processHandle = handle; ready = true;
+      const state = executor.terminalState(id);
+      if (state.start) for (const event of store.replay(id,state.start).events.filter(e => e.type === 'terminal_output').slice(-128))
+        send(socket,{type:'output',data:event.payload.data});
+      if (state.ready) send(socket,{type:'ready'});
+      subscription = handle.onData(data => send(socket,data ? {type:'output',data:redactor.text(data)} : {type:'ready'}));
+    }).catch(error => {
       send(socket, {type: 'error', error: {code: error instanceof BridgeError ? error.code : 'TERMINAL_FAILED', message: 'Terminal attachment failed'}}); socket.close(1011, 'Terminal attachment failed');
     });
   });

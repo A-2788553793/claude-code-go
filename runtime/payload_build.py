@@ -94,7 +94,7 @@ def build_bundle(args, root, cache, work):
 
 
 def prepare_guest(root):
-    for name in ("dev", "proc", "sys", "tmp", "run", "root", "workspace", "home/claude", "dev/shm", "usr/local/bin", "etc/ssl/certs"):
+    for name in ("dev", "proc", "sys", "tmp", "run", "root", "workspace", "output", "home/claude", "dev/shm", "usr/local/bin", "etc/ssl/certs"):
         (root / name).mkdir(parents=True, exist_ok=True)
     # Ubuntu base is intentionally small; Node ships Mozilla trust roots.
     # Also expose Node's fixed release trust store to native CLI TLS consumers.
