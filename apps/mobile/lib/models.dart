@@ -139,6 +139,7 @@ class BridgeEvent {
 }
 
 enum EntryKind {
+  cleared,
   user,
   assistant,
   tool,
@@ -196,7 +197,7 @@ class ConnectionProfile {
     this.bridgeToken = '',
     this.baseUrl = officialBaseUrl,
     this.protocol = 'anthropic',
-    this.authType = 'api-key',
+    String? authType,
     this.credential = '',
     this.model = defaultModel,
     this.smallModel = '',
@@ -214,7 +215,7 @@ class ConnectionProfile {
     this.managedRuntime = false,
     this.autoStartRuntime = false,
     this.defaultMode = SessionMode.desktop,
-  });
+  }) : authType = authType ?? (protocol == 'anthropic' ? 'api-key' : 'bearer');
   final String id,
       name,
       bridgeUrl,
@@ -241,9 +242,7 @@ class ConnectionProfile {
   /// Interface preselected for new sessions (chosen during onboarding).
   final SessionMode defaultMode;
 
-  /// OpenAI-compatible upstreams only accept Bearer credentials.
-  String get effectiveAuthType =>
-      isOpenAiProtocol(protocol) ? 'bearer' : authType;
+  String get effectiveAuthType => authType;
 
   factory ConnectionProfile.fromJson(
     JsonMap json, {
@@ -259,7 +258,14 @@ class ConnectionProfile {
     protocol: apiProtocols.contains(json['protocol'])
         ? json['protocol'] as String
         : 'anthropic',
-    authType: json['authType'] == 'bearer' ? 'bearer' : 'api-key',
+    authType:
+        json['authVersion'] != 2 &&
+            apiProtocols.contains(json['protocol']) &&
+            json['protocol'] != 'anthropic'
+        ? 'bearer'
+        : json['authType'] == 'bearer'
+        ? 'bearer'
+        : 'api-key',
     credential: credential,
     model: json['model'] as String? ?? defaultModel,
     smallModel: json['smallModel'] as String? ?? '',
@@ -291,6 +297,7 @@ class ConnectionProfile {
     'bridgeUrl': bridgeUrl,
     'baseUrl': baseUrl,
     'protocol': protocol,
+    'authVersion': 2,
     'authType': authType,
     'model': model,
     'smallModel': smallModel,
@@ -328,7 +335,12 @@ class ConnectionProfile {
       'bridgeUrl': ?bridgeUrl,
       'baseUrl': ?baseUrl,
       'protocol': ?protocol,
-      'authType': ?authType,
+      'authType':
+          authType ??
+          (protocol != null &&
+                  isOpenAiProtocol(protocol) != isOpenAiProtocol(this.protocol)
+              ? (isOpenAiProtocol(protocol) ? 'bearer' : 'api-key')
+              : this.authType),
       'model': ?model,
       'smallModel': ?smallModel,
       'models': ?models,

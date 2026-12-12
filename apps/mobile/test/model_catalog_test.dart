@@ -102,7 +102,7 @@ void main() {
       final ids = await catalog.fetch(
         baseUrl: 'https://relay.example/base/v1',
         protocol: protocol,
-        authType: 'api-key',
+        authType: 'bearer',
         credential: 'sk',
       );
       expect(ids, ['gpt-x', 'o-y']);
@@ -112,6 +112,16 @@ void main() {
         'https://relay.example/base/v1/models',
       );
       expect(requests.single.headers['Authorization'], 'Bearer sk');
+      expect(requests.single.headers.containsKey('x-api-key'), isFalse);
+      requests.clear();
+      await catalog.fetch(
+        baseUrl: 'https://relay.example',
+        protocol: protocol,
+        authType: 'api-key',
+        credential: 'sk',
+      );
+      expect(requests.single.headers['x-api-key'], 'sk');
+      expect(requests.single.headers.containsKey('Authorization'), isFalse);
       expect(requests.single.headers.containsKey('anthropic-version'), isFalse);
     }
   });

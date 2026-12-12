@@ -1,6 +1,38 @@
 /// App-owned English templates and their Simplified Chinese translations.
 /// User content, file data and raw external diagnostics must remain unchanged.
 const zhTranslations = <String, String>{
+  "Check the command arguments.": "请检查指令参数。",
+  "CLI history is incomplete. Try again after syncing.":
+      "CLI 历史记录尚不完整，请在同步后重试。",
+  "Context cleared": "已清空上下文",
+  "Context compacted": "已压缩上下文",
+  "Available commands": "可用指令",
+  "Show available commands": "显示可用指令",
+  "Switch model": "切换模型",
+  "Rename this session": "重命名当前会话",
+  "Clear context and keep history": "清空上下文，保留历史记录",
+  "Clear context?": "确认清空上下文？",
+  "Clear context": "清空上下文",
+  "Command not found": "未找到该指令",
+  "Send as a regular message": "作为普通消息发送",
+  "Switch to CLI to use this command": "请切换到 CLI 使用",
+  "Switch to CLI": "切换到 CLI",
+  "Usage: {usage}": "用法：{usage}",
+  "Update the Bridge to use commands.": "请升级 Bridge 后使用指令。",
+  "Unable to load commands.": "无法加载指令列表。",
+  "[model]": "[模型名]",
+  "<title>": "<标题>",
+  "Summarize the conversation": "压缩当前对话",
+  "[instructions]": "[压缩要求]",
+  "Default profile name": "新配置",
+  "Enter the API key and model again for this service.":
+      "服务已切换，请重新填写 API 密钥并确认模型。",
+  "Paste the key without the Bearer prefix.": "直接粘贴密钥，无需添加 Bearer 前缀。",
+  "Open with": "打开方式",
+  "MT Manager": "MT 管理器",
+  "System file manager": "系统文件管理器",
+  "Other apps": "其他应用",
+  "Cannot open this folder. Choose another app.": "无法打开交付目录，请改选其他方式。",
   "Could not export a file. Check storage space and permissions.":
       "文件导出失败，请检查存储空间和权限。",
   "Thinking…": "正在思考…",
@@ -199,6 +231,7 @@ const zhTranslations = <String, String>{
   "Tokens are sent in Authorization headers, never URL query strings.":
       "令牌通过 Authorization 请求头发送，不会放入 URL 查询参数。",
   "API key · x-api-key": "API 密钥 · x-api-key",
+  "API key · Bearer": "API 密钥 · Bearer",
   "Auth token · Bearer": "认证令牌 · Bearer",
   "Default workspace path": "默认工作区路径",
   "Tool permissions": "工具权限",
@@ -337,8 +370,8 @@ const zhTranslations = <String, String>{
   "MODEL CONNECTION": "模型连接",
   "Use the official API or any relay. Settings are applied when you connect.":
       "可使用官方 API 或中转服务，连接时生效。",
-  "API Key": "API Key",
-  "API key": "API Key",
+  "API Key": "API 密钥",
+  "API key": "API 密钥",
   "API address": "API 地址",
   "API address (official or relay)": "API 地址（官方或中转）",
   "Add {count} models": "加入 {count} 个模型",

@@ -97,6 +97,11 @@ export async function createBridge(options: BridgeOptions) {
     return title ? store.rename(id,title) : session;
   });
   app.delete('/v1/sessions/:id', async request => {await executor.remove(idSchema.parse(request.params).id); return {ok: true};});
+  app.get('/v1/sessions/:id/commands', async request => ({commands:executor.commands(idSchema.parse(request.params).id)}));
+  app.post('/v1/sessions/:id/commands', async request => {
+    const {text,confirmed} = z.object({text:z.string().min(2).max(200000),confirmed:z.boolean().default(false)}).strict().parse(request.body);
+    return executor.command(idSchema.parse(request.params).id,text,confirmed);
+  });
   app.post('/v1/sessions/:id/messages', async request => {
     const {id} = idSchema.parse(request.params);
     const {text} = z.object({text: z.string().trim().min(1).max(200000)}).strict().parse(request.body);

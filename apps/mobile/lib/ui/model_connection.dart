@@ -21,6 +21,11 @@ class ModelConnectionDraft extends ChangeNotifier {
     }
     baseUrl.addListener(() {
       if (_modelsAt != normalizeBaseUrl(baseUrl.text)) models = [];
+      final address = effectiveBaseUrl(baseUrl.text, protocol);
+      if (address != _address && credential.text.isNotEmpty) {
+        _resetService();
+      }
+      _address = address;
     });
     load(profile);
   }
@@ -29,7 +34,7 @@ class ModelConnectionDraft extends ChangeNotifier {
       model = TextEditingController(),
       smallModel = TextEditingController();
   String protocol = 'anthropic', authType = 'api-key';
-  String _modelsAt = '';
+  String _modelsAt = '', _address = '';
   List<String> models = [];
   bool fetching = false, secretVisible = false;
 
@@ -42,21 +47,45 @@ class ModelConnectionDraft extends ChangeNotifier {
   Map<String, Object?> errorParameters = const {};
 
   void load(ConnectionProfile p) {
+    protocol = p.protocol;
+    _address = effectiveBaseUrl(p.baseUrl, protocol);
     baseUrl.text = p.baseUrl;
     credential.text = p.credential;
     model.text = p.model;
     smallModel.text = p.smallModel;
-    protocol = p.protocol;
     authType = p.authType;
+    secretVisible = false;
+    failure = null;
+    diagnostic = null;
     _modelsAt = normalizeBaseUrl(p.baseUrl);
     models = List.of(p.models);
     fetchError = null;
     notifyListeners();
   }
 
+  void _resetService() {
+    secretVisible = false;
+    credential.clear();
+    model.clear();
+    smallModel.clear();
+    models = [];
+    fetchError = 'Enter the API key and model again for this service.';
+    diagnostic = null;
+    failure = null;
+  }
+
   void setProtocol(String value) {
-    if (protocol != value) models = [];
+    if (protocol == value) return;
+    final base = normalizeBaseUrl(baseUrl.text);
+    final crossService = isOpenAiProtocol(protocol) != isOpenAiProtocol(value);
+    final official = base.isEmpty || base == officialUrlFor(protocol);
     protocol = value;
+    if (crossService) {
+      authType = isOpenAiProtocol(value) ? 'bearer' : 'api-key';
+      _resetService();
+    }
+    if (official) baseUrl.text = officialUrlFor(value);
+    _address = effectiveBaseUrl(baseUrl.text, protocol);
     notifyListeners();
   }
 
@@ -312,31 +341,35 @@ class ModelConnectionFields extends StatelessWidget {
               },
             ),
           ),
-          if (!openAi)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 14),
-              child: DropdownButtonFormField<String>(
-                isExpanded: true,
-                key: ValueKey('auth:${draft.authType}'),
-                initialValue: draft.authType,
-                decoration: InputDecoration(
-                  labelText: tr(context, 'Authentication'),
-                ),
-                items: [
-                  DropdownMenuItem(
-                    value: 'api-key',
-                    child: Text(tr(context, 'API key · x-api-key')),
-                  ),
-                  DropdownMenuItem(
-                    value: 'bearer',
-                    child: Text(tr(context, 'Auth token · Bearer')),
-                  ),
-                ],
-                onChanged: (value) {
-                  if (value != null) draft.setAuthType(value);
-                },
+          Padding(
+            padding: const EdgeInsets.only(bottom: 14),
+            child: DropdownButtonFormField<String>(
+              isExpanded: true,
+              key: ValueKey('auth:${draft.authType}'),
+              initialValue: draft.authType,
+              decoration: InputDecoration(
+                labelText: tr(context, 'Authentication'),
               ),
+              items: [
+                DropdownMenuItem(
+                  value: 'api-key',
+                  child: Text(tr(context, 'API key · x-api-key')),
+                ),
+                DropdownMenuItem(
+                  value: 'bearer',
+                  child: Text(
+                    tr(
+                      context,
+                      openAi ? 'API key · Bearer' : 'Auth token · Bearer',
+                    ),
+                  ),
+                ),
+              ],
+              onChanged: (value) {
+                if (value != null) draft.setAuthType(value);
+              },
             ),
+          ),
           _credential(context, openAi),
           _modelField(
             context,
@@ -401,7 +434,7 @@ class ModelConnectionFields extends StatelessWidget {
   );
 
   Widget _credential(BuildContext context, bool openAi) {
-    final label = !openAi && draft.authType == 'api-key'
+    final label = openAi || draft.authType == 'api-key'
         ? tr(context, 'API Key')
         : tr(context, 'Auth token');
     return Padding(
@@ -414,6 +447,8 @@ class ModelConnectionFields extends StatelessWidget {
         enableSuggestions: false,
         decoration: InputDecoration(
           labelText: label,
+          helperText: tr(context, 'Paste the key without the Bearer prefix.'),
+          helperMaxLines: 2,
           prefixIcon: const Icon(Icons.lock_outline, size: 18),
           suffixIcon: Row(
             mainAxisSize: MainAxisSize.min,

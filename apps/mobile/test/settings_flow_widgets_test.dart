@@ -14,6 +14,7 @@ import 'package:claude_code_go/model_catalog.dart';
 import 'package:claude_code_go/models.dart';
 import 'package:claude_code_go/storage.dart';
 import 'package:claude_code_go/ui/settings_screen.dart';
+import 'package:claude_code_go/ui/model_connection.dart';
 import 'package:claude_code_go/workspace_controller.dart';
 
 import 'bridge_client_test.dart' show TestSocket;
@@ -30,6 +31,7 @@ ModelCatalog _catalog() => ModelCatalog(
 
 /// In-memory Bridge recording requests.
 class _Bridge {
+  bool legacy = false;
   final requests = <http.Request>[];
   final sessions = <JsonMap>[];
   BridgeClient client(ConnectionProfile p) => BridgeClient(
@@ -67,6 +69,13 @@ class _Bridge {
         sessions.removeWhere((s) => s['id'] == path.split('/').last);
         return http.Response('{"ok":true}', 200);
       }
+      if (path.endsWith('/commands')) {
+        if (legacy) return http.Response('{}', 404);
+        return http.Response(
+          '{"commands":[{"name":"color","terminal":true}]}',
+          200,
+        );
+      }
       if (path.endsWith('/events')) {
         return http.Response('{"events":[],"latestSeq":0}', 200);
       }
@@ -90,7 +99,215 @@ Future<void> _reveal(WidgetTester tester, Finder finder) async {
   await tester.pumpAndSettle();
 }
 
+class _MtNative extends TestNative {
+  @override
+  Future<JsonMap> invoke(String method, [JsonMap? args]) async {
+    if (method == 'mtInfo') return {'installed': true};
+    return super.invoke(method, args);
+  }
+}
+
 void main() {
+  test(
+    'protocol migration, explicit headers and cross-service credentials',
+    () {
+      final old = ConnectionProfile.fromJson({
+        'id': 'old',
+        'protocol': 'openai-chat',
+        'authType': 'api-key',
+      });
+      expect(old.authType, 'bearer');
+      final saved = old.copyWith(authType: 'api-key');
+      expect(
+        ConnectionProfile.fromJson(
+          saved.toPublicJson(),
+        ).bridgeConfig()['authType'],
+        'api-key',
+      );
+      final draft = ModelConnectionDraft(
+        const ConnectionProfile(id: 'p', credential: 'old'),
+      );
+      addTearDown(draft.dispose);
+      draft.setProtocol('openai-chat');
+      expect(draft.credential.text, isEmpty);
+      expect(draft.model.text, isEmpty);
+      expect(draft.authType, 'bearer');
+      expect(
+        upstreamRequestUrl(draft.baseUrl.text, draft.protocol),
+        'https://api.openai.com/v1/chat/completions',
+      );
+      draft.setProtocol('openai-responses');
+      expect(
+        upstreamRequestUrl(draft.baseUrl.text, draft.protocol),
+        'https://api.openai.com/v1/responses',
+      );
+      draft.credential.text = 'openai-key';
+      draft.baseUrl.text = 'https://relay.example/v1/';
+      expect(draft.credential.text, isEmpty);
+      draft.credential.text = 'relay-key';
+      draft.baseUrl.text = 'https://relay.example';
+      expect(draft.credential.text, 'relay-key');
+      draft.setProtocol('anthropic');
+      expect(draft.baseUrl.text, 'https://relay.example');
+      expect(draft.authType, 'api-key');
+    },
+  );
+
+  for (final zh in [true, false]) {
+    testWidgets('profile default and folder choices zh=$zh', (tester) async {
+      tester.view.physicalSize = const Size(440, 1400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final native = zh ? _MtNative() : TestNative();
+      final c = WorkspaceController(
+        store: MemoryProfileStore(),
+        native: native,
+        languageStore: MemoryLanguageStore(zh ? 'zh' : 'en'),
+      );
+      await c.initialize();
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: Locale(zh ? 'zh' : 'en'),
+          supportedLocales: const [Locale('zh'), Locale('en')],
+          // ignore: deprecated_member_use
+          localizationsDelegates: GlobalMaterialLocalizations.delegates,
+          home: SettingsScreen(controller: c),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip(zh ? '新建配置' : 'New profile'));
+      await tester.pumpAndSettle();
+      expect(find.text(zh ? '新配置' : 'New profile'), findsOneWidget);
+      final folder = find.text(zh ? '打开文件夹' : 'Open folder');
+      await _reveal(tester, folder);
+      final card = find.ancestor(of: folder, matching: find.byType(Card));
+      final workspace = find.byKey(const ValueKey('setting-field-cwd'));
+      expect(
+        tester.getTopLeft(workspace).dy - tester.getBottomLeft(card).dy,
+        greaterThanOrEqualTo(16),
+      );
+      await tester.tap(folder);
+      await tester.pumpAndSettle();
+      expect(
+        find.text(zh ? 'MT 管理器' : 'MT Manager'),
+        zh ? findsOneWidget : findsNothing,
+      );
+      expect(find.text(zh ? '系统文件管理器' : 'System file manager'), findsOneWidget);
+      if (zh) {
+        await tester.tap(find.text('MT 管理器'));
+        await tester.pumpAndSettle();
+        expect(
+          native.arguments[native.calls.lastIndexOf('openOutput')]?['path'],
+          'mt',
+        );
+        expect(find.text('打开方式'), findsNothing);
+        await tester.tap(folder);
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.text(zh ? '其他应用' : 'Other apps'));
+      await tester.pumpAndSettle();
+      expect(
+        native.arguments[native.calls.lastIndexOf('openOutput')]?['path'],
+        'chooser',
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      c.dispose();
+    });
+  }
+
+  testWidgets(
+    'slash menu completes without submitting, preserves drafts and guards clear',
+    (tester) async {
+      final bridge = _Bridge()
+        ..sessions.add({
+          'id': 'a',
+          'title': 'Alpha',
+          'cwd': '/workspace',
+          'mode': 'desktop',
+          'status': 'idle',
+        });
+      final c = WorkspaceController(
+        store: MemoryProfileStore([
+          const ConnectionProfile(
+            id: 'r',
+            bridgeUrl: 'https://bridge.example',
+            bridgeToken: 'token',
+            credential: 'key',
+          ),
+        ]),
+        native: TestNative(),
+        languageStore: MemoryLanguageStore('en'),
+        bridgeFactory: bridge.client,
+      );
+      await c.initialize();
+      await c.connect();
+      expect(c.selectedSessionId, 'a');
+      await tester.pumpWidget(ClaudeCodeGoApp(controller: c));
+      await tester.pumpAndSettle();
+      final input = find.byKey(const ValueKey('message-composer'));
+      final send = find.byTooltip('Send message');
+      await tester.enterText(input, '/mo');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('/model [model]'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(input).controller!.text, '/model ');
+      for (final (text, prompt) in [
+        ('/unknown', 'Command not found'),
+        ('/color', 'Switch to CLI to use this command'),
+      ]) {
+        await tester.enterText(input, text);
+        await tester.tap(send);
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.text(prompt),
+          ),
+          findsOneWidget,
+        );
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+        expect(tester.widget<TextField>(input).controller!.text, text);
+      }
+      bridge.legacy = true;
+      await tester.enterText(input, '/compact');
+      await tester.tap(send);
+      await tester.pumpAndSettle();
+      expect(find.text('Update the Bridge to use commands.'), findsOneWidget);
+      bridge.legacy = false;
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      await tester.enterText(input, '/help');
+      await tester.tap(send);
+      await tester.pumpAndSettle();
+      expect(find.text('Available commands'), findsOneWidget);
+      Navigator.of(tester.element(find.text('Available commands'))).pop();
+      await tester.pumpAndSettle();
+      await tester.enterText(input, '/clear');
+      await tester.tap(send);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(input).controller!.text, '/clear');
+      expect(bridge.requests.where((r) => r.method == 'POST'), isEmpty);
+      await tester.tap(send);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Clear context'));
+      await tester.pumpAndSettle();
+      expect(
+        bridge.requests.where((r) => r.method == 'POST').single.url.path,
+        '/v1/sessions/a/commands',
+      );
+      await tester.enterText(input, '/workspace/src');
+      await tester.tap(send);
+      await tester.pump();
+      expect(bridge.requests.last.url.path, '/v1/sessions/a/messages');
+      await tester.pumpWidget(const SizedBox.shrink());
+      c.dispose();
+    },
+  );
+
   setUp(() {
     TestWidgetsFlutterBinding.ensureInitialized();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -238,7 +455,12 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('OpenAI Chat Completions').last);
     await tester.pumpAndSettle();
-    expect(find.text('Authentication'), findsNothing);
+    expect(find.text('Authentication'), findsOneWidget);
+    expect(key.controller!.text, isEmpty);
+    await tester.enterText(
+      find.byKey(const ValueKey('setting-field-credential')),
+      'sk-pasted',
+    );
     expect(
       find.textContaining('Tool use by non-Claude models'),
       findsOneWidget,
@@ -247,6 +469,11 @@ void main() {
     await tester.enterText(
       find.byKey(const ValueKey('setting-field-baseUrl')),
       'https://relay.example/v1/',
+    );
+    expect(key.controller!.text, isEmpty);
+    await tester.enterText(
+      find.byKey(const ValueKey('setting-field-credential')),
+      'sk-relay',
     );
     await tester.pumpAndSettle();
     expect(
@@ -272,7 +499,7 @@ void main() {
     final saved = store.profiles.single;
     expect(saved.protocol, 'openai-chat');
     expect(saved.baseUrl, 'https://relay.example');
-    expect(saved.credential, 'sk-pasted');
+    expect(saved.credential, 'sk-relay');
     expect(saved.models, ['claude-a', 'claude-c']);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -303,6 +530,7 @@ void main() {
 
     await tester.tap(find.byTooltip('New profile'));
     await tester.pumpAndSettle();
+    expect(find.text('New profile'), findsOneWidget);
     expect(find.text('Unsaved profile'), findsOneWidget);
     // Switching away from an unsaved profile asks first.
     await tester.tap(find.text('Unsaved profile'));

@@ -54,6 +54,7 @@ class MainActivity : FlutterActivity() {
                     else requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE,Manifest.permission.READ_EXTERNAL_STORAGE),9003)
                     result.success(emptyMap<String,Any>())
                 }
+                "mtInfo" -> control(result) { FileOpener.mtInfo(this) }
                 "listOutput" -> control(result) { FileOpener.listOutput(text("path")) }
                 "statFiles" -> control(result) { (args["paths"] as? List<*>)?.filterIsInstance<String>()?.associateWith { FileOpener.resolve(it) != null } }
                 "openFile","shareFile","openOutput","openUrl" -> {

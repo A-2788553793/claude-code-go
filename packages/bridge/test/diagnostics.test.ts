@@ -24,18 +24,20 @@ test('HTTP, network, protocol and quota diagnostics',()=>{
 });
 
 for(const protocol of ['anthropic','openai-chat','openai-responses'] as const)
-test(protocol+' preserves upstream status and isolates attempts',async t=>{
+for(const authType of ['api-key','bearer'] as const)
+test(protocol+' '+authType+' preserves upstream status and isolates attempts',async t=>{
   const diagnostics=new Diagnostics(), failures:UpstreamFailure[]=[];
   diagnostics.onFailure=(session,failure)=>{assert.equal(session,'one');failures.push(failure);};
   const credential='actual-credential';
-  const adapter=await startProtocolAdapter({protocol,credential,diagnostics,baseUrl:'https://relay.test/prefix',
+  const adapter=await startProtocolAdapter({protocol,authType,credential,diagnostics,baseUrl:'https://relay.test/prefix',
     fetch:async(url,init)=>{
       const headers=new Headers(init?.headers);
       if(protocol==='anthropic'){
         assert.equal(url,'https://relay.test/prefix/v1/messages?beta=true');
         assert.equal(headers.get('anthropic-beta'),'test');
-        assert.equal(headers.get('x-api-key'),credential);
-      }else assert.equal(headers.get('authorization'),'Bearer '+credential);
+      }
+      assert.equal(headers.get('x-api-key'),authType==='api-key' ? credential : null);
+      assert.equal(headers.get('authorization'),authType==='bearer' ? 'Bearer '+credential : null);
       return new Response('quota '+credential,{status:529,headers:{'retry-after':'1'}});
     }});
   t.after(()=>adapter.close());

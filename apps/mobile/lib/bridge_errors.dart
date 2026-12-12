@@ -6,6 +6,10 @@ import 'localization.dart';
 /// (packages/bridge/src/server.ts). Raw Bridge messages are English-only and
 /// never say which field failed, so known codes are shown from these instead.
 const bridgeErrorTemplates = <String, String>{
+  'UNKNOWN_COMMAND': 'Command not found',
+  'CLI_ONLY': 'Switch to CLI to use this command',
+  'INVALID_COMMAND': 'Check the command arguments.',
+  'IMPORT_PENDING': 'CLI history is incomplete. Try again after syncing.',
   'MODEL_UNAVAILABLE': 'Model switching is unavailable.',
   'MODE_UNAVAILABLE': 'This connection does not support this mode.',
   'AUTH_REQUIRED':

@@ -6,11 +6,16 @@ import { BridgeError, object, uuid, type Session, type Mode } from './types.js';
 import { ConfigManager } from './config.js';
 import { SessionStore } from './store.js';
 import { loadPty, officialQuery, type QueryFactory, type PtyFactory, type PtyProcess, type SdkQuery } from './adapters.js';
-import { findTranscript, readTranscript, transcriptEvents, transcriptSize } from './transcript.js';
+import { findTranscript, cliSegments, transcriptSize } from './transcript.js';
 
 interface Deferred<T> {promise: Promise<T>; resolve: (value: T) => void}
 function deferred<T>(): Deferred<T> { let resolve!: (value: T) => void; const promise = new Promise<T>(r => {resolve = r;}); return {promise, resolve}; }
+interface Command {name:string; description:string; argumentHint:string; terminal:boolean}
+const builtins = ['help','model','rename','clear'];
 interface Lease {
+  plainSlash?:boolean;
+  terminalCommands?: Set<string>;
+  command?:string;
   stderr?: string; failure?: UpstreamFailure; files?: Deliverables;
   corrected?: Map<string,string>; hidden?: Set<number>; thoughts?: Map<number,string>; completed?: string[]; ready?: boolean; terminalStart?: number; flush?: () => void;
   kind: Mode; done: Deferred<void>; abort: AbortController; query?: SdkQuery; pty?: PtyProcess; stopping: boolean}
@@ -85,19 +90,41 @@ export class Executor {
   private importCliTranscript(id: string): void {
     const s = this.store.get(id);
     if (s.transcriptOffset === undefined) return;
+    if (!s.claudeSessionId) return;
     try {
-      const path = s.claudeSessionId ? findTranscript(this.config.env, s.cwd, s.claudeSessionId) : undefined;
-      for (const event of path ? transcriptEvents(readTranscript(path, s.transcriptOffset)) : []) {
-        this.store.append(id, event.type, event.payload);
-        if (event.type === 'user_message') this.store.autoTitle(id, event.payload.text as string);
+      const ended = s.transcriptEnded ?? Date.now();
+      if (s.transcriptEnded === undefined) this.store.update(id,{transcriptEnded:ended});
+      const {parts,pending,fresh} = cliSegments(this.config.env,s.cwd,s.claudeSessionId,s.transcriptOffset,s.transcriptStarted,ended);
+      const seen = new Set(this.store.replay(id).events.map(e => e.payload.importKey));
+      for (const part of parts) {
+        const append = (type:string, payload:Record<string,unknown>, key:string) => {
+          const importKey = part.id + ':' + type + ':' + key;
+          if (seen.has(importKey)) return;
+          seen.add(importKey);
+          this.store.append(id,type,{...payload,importKey});
+          if (type === 'user_message') this.store.autoTitle(id,payload.text as string);
+        };
+        if (part.boundary) append('context_cleared',{source:'cli',boundary:part.boundary},part.boundary);
+        part.events.forEach((e,i) => append(e.type,e.payload,String(e.payload.messageId ?? e.payload.id ?? i)));
       }
-    } catch { /* the terminal output stays the record of this run */ }
-    finally { this.store.update(id, {transcriptOffset: undefined}); }
+      if (pending) return;
+      const last = parts.at(-1)!;
+      this.store.update(id,{transcriptOffset:undefined,transcriptStarted:undefined,transcriptEnded:undefined,
+        ...(fresh ? {claudeSessionId:undefined,claudeSessionConfirmed:undefined} :
+          last.boundary ? {claudeSessionId:last.id,claudeSessionConfirmed:true} : {})});
+      this.store.flush();
+    } catch { /* Retry from the durable launch checkpoint before the next turn. */ }
+  }
+  private finishImport(id:string) {
+    this.importCliTranscript(id);
+    if (this.store.get(id).transcriptOffset !== undefined)
+      throw new BridgeError('IMPORT_PENDING','CLI transcript is incomplete or ambiguous. Retry after it finishes writing.',409);
   }
   private acquire(id: string, mode: Mode): Lease {
     const session = this.store.get(id);
     if (this.leases.has(id) || this.transitions.has(id)) throw new BridgeError('EXECUTOR_BUSY', 'Session already has an executor or mode transfer', 409);
     if (session.mode !== mode) throw new BridgeError('WRONG_MODE', 'Session is not in ' + mode + ' mode', 409);
+    this.finishImport(id);
     this.config.executionEnv();
     const lease: Lease = {kind: mode, done: deferred(), abort: new AbortController(), stopping: false};
     this.leases.set(id, lease); this.store.update(id, {status: 'running'}); this.store.append(id, 'status', {status: 'running'});
@@ -113,18 +140,71 @@ export class Executor {
     const phone = this.config.phoneMcp();
     return phone ? {phone} : {};
   }
-  async startMessage(id: string, text: string): Promise<void> {
+  private catalogs = new Map<string,Command[]>();
+  commands(id:string) {
+    this.store.get(id);
+    return [...builtins.map(name => ({name,description:'',argumentHint:'',terminal:false})), ...this.catalogs.get(id) ?? []];
+  }
+  private async updateCommands(id:string, lease:Lease, data:Record<string,unknown>) {
+    if (lease.plainSlash) return;
+    const changed = data.subtype === 'commands_changed';
+    const details = changed && Array.isArray(data.commands) ? data.commands.map(object) :
+      (await lease.query?.supportedCommands?.().catch(() => []) ?? []).map(object);
+    if (!changed) lease.terminalCommands = new Set(Array.isArray(data.terminal_slash_commands) ? data.terminal_slash_commands : []);
+    const terminal = lease.terminalCommands ?? new Set<string>();
+    const names = changed ? details.map(d => d.name) : Array.isArray(data.slash_commands) ? data.slash_commands : [];
+    const list:Command[] = [];
+    for (const name of new Set([...names,...terminal])) {
+      if (typeof name !== 'string' || !/^[\p{L}\p{N}_:-]+$/u.test(name) || builtins.includes(name)) continue;
+      const info = details.find(d => d.name === name);
+      // Only verified headless built-ins and loaded skills can be sent to the SDK.
+      if (!terminal.has(name) && name !== 'compact' && (!info || info.builtin)) continue;
+      list.push({name,terminal:terminal.has(name),description:this.config.redactor.text(String(info?.description ?? '')),
+        argumentHint:this.config.redactor.text(String(info?.argumentHint ?? ''))});
+    }
+    this.catalogs.set(id,list);
+  }
+  async command(id:string, text:string, confirmed:boolean) {
+    const s = this.store.get(id);
+    if (s.mode !== 'desktop') throw new BridgeError('WRONG_MODE','Switch to graphical mode',409);
+    if (this.leases.has(id) || this.transitions.has(id)) throw new BridgeError('EXECUTOR_BUSY','Session is busy',409);
+    const match = /^\/([\p{L}\p{N}_:-]+)(?:\s+([\s\S]*))?$/u.exec(text);
+    const name = match?.[1] ?? '', args = match?.[2]?.trim() ?? '';
+    const command = this.commands(id).find(c => c.name === name);
+    if (!command) throw new BridgeError('UNKNOWN_COMMAND','Command not found');
+    if (command.terminal) throw new BridgeError('CLI_ONLY','Switch to CLI to use this command');
+    if ((name === 'clear' && !confirmed) || (['clear','help'].includes(name) && args) ||
+        (['model','rename'].includes(name) && (!args || args.length > 200 || /[\r\n]/.test(args))))
+      throw new BridgeError('INVALID_COMMAND','Check command arguments and confirmation');
+    if (name === 'help') return {commands:this.commands(id)};
+    if (name === 'rename') return {session:this.store.rename(id,args)};
+    if (name === 'model') return {session:await this.change(id,{model:args})};
+    if (name === 'clear') {
+      this.importCliTranscript(id);
+      const session = this.store.update(id,{claudeSessionId:undefined,claudeSessionConfirmed:undefined,
+        transcriptOffset:undefined,transcriptStarted:undefined,transcriptEnded:undefined});
+      this.catalogs.delete(id);
+      this.store.append(id,'context_cleared',{boundary:randomUUID(),source:'desktop'});
+      this.store.flush();
+      return {session};
+    }
+    await this.startMessage(id,text,name);
+    return {accepted:true};
+  }
+  async startMessage(id: string, text: string, command?:string): Promise<void> {
     await this.config.prepare();
     const lease = this.acquire(id, 'desktop');
     let s = this.store.get(id);
     const profile = this.config.publicProfile();
     try {
-      this.store.append(id, 'user_message', {text});
-      this.store.autoTitle(id, text);
+      lease.command = command;
+      lease.plainSlash = !command && text.trimStart().startsWith('/');
+      this.store.append(id, command ? 'command_started' : 'user_message', {text});
+      if (!command) this.store.autoTitle(id, text);
       lease.files = new Deliverables(s.cwd);
       await lease.files.start();
       s = this.store.get(id);
-      const options: Options = {cwd: s.cwd, env: this.config.sdkEnv(s), model: s.model,
+      const options: Options = {...(lease.plainSlash ? {extraArgs:{'disable-slash-commands':null}} : {}), cwd: s.cwd, env: this.config.sdkEnv(s), model: s.model,
         permissionMode: this.sdkMode(s.permissionMode), // PRoot reports uid 0. Even the SDK's opt-in flag alone makes the CLI refuse to start there.
         allowDangerouslySkipPermissions: process.getuid?.() !== 0 && (s.permissionMode === 'bypassPermissions' || !profile.confirmPhone),
         ...(this.config.env.CLAUDE_CONFIG_DIR ? {settingSources: ['user' as const]} : {}), abortController: lease.abort, includePartialMessages: true,
@@ -157,6 +237,8 @@ export class Executor {
         if (resumed === true && /no conversation found|session.*not found/i.test(errors)) this.store.update(id, {claudeSessionConfirmed: false});
         if (resumed === false && /already (?:in use|exists)/i.test(errors)) this.store.update(id, {claudeSessionConfirmed: true});
       }
+      if (data.type === 'system' && (data.subtype === 'init' || data.subtype === 'commands_changed'))
+        await this.updateCommands(id,lease,data);
       this.convert(id, message, lease);
     } }
     catch (error) { if (!lease.stopping) { failed = true; this.store.append(id, 'error', {message: String(error), failure: this.failure(lease,String(error))}); } }
@@ -180,8 +262,12 @@ export class Executor {
       this.store.append(id,'permission_mode',{permissionMode:'default',unavailable:'auto'});
     }
     // The SDK reports the ID of a session it created or resumed, so it is resumable.
-    if (uuid.safeParse(message.session_id).success && this.store.get(id).claudeSessionId !== message.session_id) this.store.update(id, {claudeSessionId: message.session_id as string, claudeSessionConfirmed: true});
-    if (message.type === 'stream_event') {
+    if (uuid.safeParse(message.session_id).success && (this.store.get(id).claudeSessionId !== message.session_id || this.store.get(id).claudeSessionConfirmed === false)) this.store.update(id, {claudeSessionId: message.session_id as string, claudeSessionConfirmed: true});
+    if (message.type === 'system' && message.subtype === 'local_command_output' && typeof message.content === 'string') {
+      this.store.append(id,'command_output',{text:message.content});
+    } else if (message.type === 'system' && message.subtype === 'compact_boundary' && lease.command === 'compact') {
+      this.store.append(id,'context_compacted',{});
+    } else if (message.type === 'stream_event') {
       const event = object(message.event), delta = object(event.delta);
       const block = object(event.content_block), index = Number(event.index ?? 0);
       const thoughts = lease.thoughts ??= new Map();
@@ -395,12 +481,14 @@ export class Executor {
       // Legacy sessions without the flag were always resumed; keep that and rely on the retry below.
       let resume = !!s.claudeSessionId && s.claudeSessionConfirmed !== false;
       // Everything the transcript gains after this point was typed in this CLI run.
+      const transcriptStarted = Date.now();
       const transcriptOffset = transcriptSize(findTranscript(this.config.env, s.cwd, claudeId));
       const launch = () => spawn(profile.claudeExecutable ?? 'claude', this.cliArgs(resume, claudeId,s), {cwd: s.cwd, env, name: 'xterm-256color', cols: 80, rows: 24});
       const handle = new TerminalHandle(await launch());
       lease.pty = handle;
       // Allocated, not yet confirmed: the transcript only exists after the first submitted turn.
-      this.store.update(id, {claudeSessionId: claudeId, claudeSessionConfirmed: resume, transcriptOffset});
+      this.store.update(id, {claudeSessionId: claudeId, claudeSessionConfirmed: resume, transcriptOffset, transcriptStarted});
+      this.store.flush();
       let buffer = '', flushTimer: ReturnType<typeof setTimeout> | undefined;
       const flush = () => {
         if (flushTimer) { clearTimeout(flushTimer); flushTimer = undefined; }
@@ -503,7 +591,7 @@ export class Executor {
     this.store.get(id);
     if (this.transitions.has(id)) throw new BridgeError('EXECUTOR_BUSY', 'A mode transfer is in progress', 409);
     this.transitions.add(id);
-    try { await this.starting.get(id)?.catch(() => {}); await this.interrupt(id); this.clearIdle(id); this.attachments.delete(id); this.detachedAt.delete(id); this.store.delete(id); }
+    try { await this.starting.get(id)?.catch(() => {}); await this.interrupt(id); this.clearIdle(id); this.attachments.delete(id); this.detachedAt.delete(id); this.catalogs.delete(id); this.store.delete(id); }
     finally { this.transitions.delete(id); }
   }
   async close(): Promise<void> {

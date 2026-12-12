@@ -7,6 +7,29 @@ BridgeEvent event(int seq, String type, [JsonMap payload = const {}]) =>
 
 void main() {
   test(
+    'clear closes streaming and approvals, and command output is replay safe',
+    () {
+      final state = SessionTimeline('s1');
+      state.apply(event(1, 'user_message', {'text': 'old'}));
+      state.apply(event(2, 'approval_request', {'requestId': 'r'}));
+      state.apply(event(3, 'text_delta', {'text': 'partial'}));
+      state.apply(event(4, 'context_cleared'));
+      expect(state.apply(event(4, 'context_cleared')), isFalse);
+      expect(state.entries[1].state, 'expired');
+      expect(state.entries[2].state, 'complete');
+      expect(state.entries.last.kind, EntryKind.cleared);
+      expect(state.status, 'idle');
+      expect(state.lastPrompt, isEmpty);
+      state.apply(event(5, 'command_started', {'text': '/compact'}));
+      state.apply(event(6, 'command_output', {'text': 'done'}));
+      state.apply(event(7, 'text_delta', {'text': 'done'}));
+      state.apply(event(8, 'assistant_message', {'text': 'done'}));
+      state.apply(event(9, 'result', {'text': 'done'}));
+      expect(state.entries.where((e) => e.text == 'done'), hasLength(1));
+    },
+  );
+
+  test(
     'legacy noise, activity, streamed thoughts and files survive replay',
     () {
       final state = SessionTimeline('s1');

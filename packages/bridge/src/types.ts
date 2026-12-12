@@ -12,6 +12,8 @@ export const sessionSchema = z.object({
   // True while the title still follows the first user message (no explicit title given).
   autoTitle: z.boolean().optional(),
   // Set while a CLI runs: transcript size at launch, so its turns can be imported into the timeline afterwards.
+  transcriptStarted: z.number().optional(),
+  transcriptEnded: z.number().optional(),
   transcriptOffset: z.number().int().nonnegative().optional(),
   createdAt: z.string(), updatedAt: z.string(),
 });

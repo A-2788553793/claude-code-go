@@ -5,6 +5,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../bridge_client.dart';
 import '../localization.dart';
 import '../models.dart';
 import '../theme.dart';
@@ -36,6 +37,10 @@ class WorkspaceScreen extends StatefulWidget {
 class _WorkspaceScreenState extends State<WorkspaceScreen> {
   final scaffoldKey = GlobalKey<ScaffoldState>();
   final composer = TextEditingController();
+  bool _dispatching = false, _dismissed = false;
+  Future<List<JsonMap>>? _catalog;
+  String? _draftSession;
+  final _drafts = <String, String>{};
   final composerFocus = FocusNode();
   final scroll = ScrollController();
   bool follow = true;
@@ -53,6 +58,14 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final sessionKey = '${c.profile.id}:${c.selectedSessionId}';
+    if (_draftSession != sessionKey) {
+      if (_draftSession != null) _drafts[_draftSession!] = composer.text;
+      _draftSession = sessionKey;
+      _catalog = null;
+      _dismissed = false;
+      composer.value = TextEditingValue(text: _drafts[sessionKey] ?? '');
+    }
     final next =
         '${c.selectedSessionId}:${c.timeline?.lastSeq}:${c.timeline?.entries.length}';
     if (marker != next) {
@@ -168,6 +181,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                       if (c.sending ||
                           (c.connected && c.executionStatus == 'running'))
                         _activity(),
+                      _suggestions(),
                       _composer(),
                     ],
                   ],
@@ -718,7 +732,14 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                             ),
                           },
                           child: TextField(
+                            key: const ValueKey('message-composer'),
                             controller: composer,
+                            onChanged: (value) {
+                              if (!value.startsWith('/')) _catalog = null;
+                              if (_dismissed) {
+                                setState(() => _dismissed = false);
+                              }
+                            },
                             focusNode: composerFocus,
                             minLines: 1,
                             maxLines: 6,
@@ -818,12 +839,265 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     ),
   );
 
+  static final _command = RegExp(
+    r'^/([\p{L}\p{N}_:-]*)(?:\s+([\s\S]*))?$',
+    unicode: true,
+  );
+
+  List<JsonMap> get _builtins => [
+    {'name': 'help', 'description': tr(context, 'Show available commands')},
+    {
+      'name': 'model',
+      'description': tr(context, 'Switch model'),
+      'argumentHint': tr(context, '[model]'),
+    },
+    {
+      'name': 'rename',
+      'description': tr(context, 'Rename this session'),
+      'argumentHint': tr(context, '<title>'),
+    },
+    {
+      'name': 'clear',
+      'description': tr(context, 'Clear context and keep history'),
+    },
+  ];
+
+  Future<List<JsonMap>> _loadCommands() async {
+    final remote = await c.client!.commands(c.selectedSessionId!);
+    if (!mounted) return [];
+    final commands = _builtins;
+    for (final item in remote) {
+      if (commands.any((e) => e['name'] == item['name'])) continue;
+      commands.add(
+        item['name'] == 'compact'
+            ? {
+                ...item,
+                'description': tr(context, 'Summarize the conversation'),
+                'argumentHint': tr(context, '[instructions]'),
+              }
+            : item,
+      );
+    }
+    return commands;
+  }
+
+  String _usage(JsonMap item) =>
+      "/${item['name']} ${item['argumentHint'] ?? ''}".trim();
+  String _description(JsonMap item) => item['terminal'] == true
+      ? tr(context, 'Switch to CLI to use this command')
+      : item['description'] as String? ?? '';
+
+  Widget _suggestions() => ValueListenableBuilder(
+    valueListenable: composer,
+    builder: (context, value, _) {
+      if (_dismissed ||
+          !c.connected ||
+          c.executionStatus == 'running' ||
+          c.sending ||
+          !_command.hasMatch(value.text) ||
+          value.text.contains(RegExp(r'\s'))) {
+        return const SizedBox.shrink();
+      }
+      final prefix = value.text.substring(1).toLowerCase();
+      return FutureBuilder<List<JsonMap>>(
+        key: ValueKey(_draftSession),
+        future: _catalog ??= _loadCommands(),
+        builder: (context, snapshot) {
+          final choices = (snapshot.data ?? _builtins)
+              .where(
+                (item) =>
+                    item['name'].toString().toLowerCase().startsWith(prefix),
+              )
+              .toList();
+          if (choices.isEmpty) return const SizedBox.shrink();
+          return ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: 880,
+              maxHeight:
+                  (MediaQuery.sizeOf(context).height -
+                      MediaQuery.viewInsetsOf(context).bottom) *
+                  .30,
+            ),
+            child: Material(
+              color: GoColors.surface,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: ListView.builder(
+                      padding: EdgeInsets.zero,
+                      shrinkWrap: true,
+                      itemCount: choices.length,
+                      itemBuilder: (context, i) {
+                        final item = choices[i];
+                        return ListTile(
+                          dense: true,
+                          title: Text(_usage(item)),
+                          subtitle: Text(_description(item)),
+                          onTap: () {
+                            final text = "/${item['name']} ";
+                            composer.value = TextEditingValue(
+                              text: text,
+                              selection: TextSelection.collapsed(
+                                offset: text.length,
+                              ),
+                            );
+                            composerFocus.requestFocus();
+                          },
+                        );
+                      },
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: () => setState(() => _dismissed = true),
+                    icon: const Icon(Icons.close),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      );
+    },
+  );
+
+  Future<bool> _confirmCommand(String title, String action) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(tr(ctx, title)),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(tr(ctx, 'Cancel')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(tr(ctx, action)),
+            ),
+          ],
+        ),
+      ) ??
+      false;
+
+  Future<bool> _dispatch(String id, String text) async {
+    final match = _command.firstMatch(text);
+    if (match == null) return c.sendMessage(text);
+    final name = match[1]!, args = match[2]?.trim() ?? '';
+    final client = c.client;
+    bool active() =>
+        mounted &&
+        c.client == client &&
+        id == c.selectedSessionId &&
+        c.session?.mode == SessionMode.desktop &&
+        c.connected &&
+        c.executionStatus != 'running';
+    void warn(String message) => ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
+    List<JsonMap> choices;
+    try {
+      choices = await _loadCommands();
+    } catch (e) {
+      if (mounted && active()) {
+        warn(
+          tr(
+            context,
+            e is BridgeException && e.statusCode == 404
+                ? 'Update the Bridge to use commands.'
+                : 'Unable to load commands.',
+          ),
+        );
+      }
+      return false;
+    }
+    if (!mounted || !active()) return false;
+    final item = choices.where((e) => e['name'] == name).firstOrNull;
+    if (item == null) {
+      if (await _confirmCommand(
+            'Command not found',
+            'Send as a regular message',
+          ) &&
+          active()) {
+        return c.sendMessage(text);
+      }
+      return false;
+    }
+    if (item['terminal'] == true) {
+      if (await _confirmCommand(
+            'Switch to CLI to use this command',
+            'Switch to CLI',
+          ) &&
+          active()) {
+        await c.switchMode(SessionMode.cli);
+      }
+      return false;
+    }
+    if ((['help', 'clear'].contains(name) && args.isNotEmpty) ||
+        (name == 'rename' && args.isEmpty) ||
+        (['model', 'rename'].contains(name) &&
+            (args.length > 200 || args.contains(RegExp(r'[\r\n]'))))) {
+      warn(tr(context, 'Usage: {usage}', {'usage': _usage(item)}));
+      return false;
+    }
+    if (name == 'help') {
+      await showModalBottomSheet<void>(
+        context: context,
+        builder: (ctx) => SafeArea(
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              ListTile(title: Text(tr(ctx, 'Available commands'))),
+              for (final option in choices)
+                ListTile(
+                  title: Text(_usage(option)),
+                  subtitle: Text(_description(option)),
+                ),
+            ],
+          ),
+        ),
+      );
+      return true;
+    }
+    if (name == 'model' && args.isEmpty) {
+      final model = await showModalBottomSheet<String>(
+        context: context,
+        isScrollControlled: true,
+        builder: (_) => ModelMenu(controller: c),
+      );
+      if (model == null || !active()) return false;
+      return c.runCommand(id, '/model $model');
+    }
+    if (name == 'clear' &&
+        (!await _confirmCommand('Clear context?', 'Clear context') ||
+            !active())) {
+      return false;
+    }
+    return c.runCommand(id, text, confirmed: name == 'clear');
+  }
+
   Future<void> _send() async {
-    final text = composer.text;
-    if (text.trim().isEmpty) return;
-    if (await c.sendMessage(text)) {
-      composer.clear();
-      composerFocus.requestFocus();
+    final text = composer.text, id = c.selectedSessionId;
+    if (id == null ||
+        text.trim().isEmpty ||
+        _dispatching ||
+        c.sending ||
+        !c.connected ||
+        c.executionStatus == 'running') {
+      return;
+    }
+    _dispatching = true;
+    try {
+      if (await _dispatch(id, text) &&
+          mounted &&
+          c.selectedSessionId == id &&
+          composer.text == text) {
+        _catalog = null;
+        composer.clear();
+        composerFocus.requestFocus();
+      }
+    } finally {
+      _dispatching = false;
     }
   }
 

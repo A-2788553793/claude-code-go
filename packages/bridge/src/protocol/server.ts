@@ -16,7 +16,7 @@ export interface AdapterOptions {
   authType?: 'api-key' | 'bearer';
   /** Upstream base URL without trailing `/v1` or `/`; the adapter appends `/v1/chat/completions` or `/v1/responses`. */
   baseUrl: string;
-  /** Sent upstream as `Authorization: Bearer <credential>`. Never logged or echoed. */
+  /** Sent using the selected upstream header. Never logged or echoed. */
   credential: string;
   /** Injectable fetch (tests). */
   fetch?: typeof fetch;
@@ -170,7 +170,7 @@ export async function startProtocolAdapter(opts: AdapterOptions): Promise<Protoc
             headers[name] = Array.isArray(value) ? value.join(', ') : value;
         }
       }
-      if (direct && upstream.authType !== 'bearer') headers['x-api-key'] = upstream.credential;
+      if ((upstream.authType ?? (direct ? 'api-key' : 'bearer')) === 'api-key') headers['x-api-key'] = upstream.credential;
       else if (upstream.credential) headers.authorization = `Bearer ${upstream.credential}`;
       let response: Response;
       try {

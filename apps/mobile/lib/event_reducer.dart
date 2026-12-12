@@ -32,11 +32,13 @@ class SessionTimeline {
 
   final List<ChatEntry> _entries = [];
   String? _streamId;
+  bool _commandTurn = false;
   int _turnStartIndex = 0;
   List<ChatEntry> get entries => List.unmodifiable(_entries);
 
   void addUser(String id, String text) {
     if (_entries.any((entry) => entry.id == id)) return;
+    _commandTurn = false;
     started = DateTime.now();
     activity = 'thinking';
     failure = null;
@@ -145,11 +147,32 @@ class SessionTimeline {
           );
         }
 
+      case 'context_cleared':
+        _commandTurn = false;
+        _finishStream();
+        _closeApprovals();
+        for (final key in _thoughtStarts.keys) {
+          _replace(key, (e) => e.copyWith(state: 'complete'));
+        }
+        _thoughtStarts.clear();
+        started = null;
+        status = 'idle';
+        failure = null;
+        lastPrompt = '';
+        activity = 'thinking';
+        _entries.add(
+          ChatEntry(id: id, kind: EntryKind.cleared, seq: event.seq),
+        );
+        _turnStartIndex = _entries.length;
+      case 'context_compacted':
+        _notice(id, 'Context compacted');
+      case 'command_started':
       case 'user_message':
+        _commandTurn = event.type == 'command_started';
         started = now;
         activity = 'thinking';
         failure = null;
-        lastPrompt = p['text']?.toString() ?? '';
+        lastPrompt = _commandTurn ? '' : p['text']?.toString() ?? '';
         _finishStream();
         _closeApprovals();
         status = 'running';
@@ -200,12 +223,24 @@ class SessionTimeline {
           );
         }
         status = 'running';
+      case 'command_output':
       case 'assistant_message':
         activity = 'thinking';
         failure = null;
         status = 'running';
         final text = p['text'] as String? ?? '';
-        if (_streamId != null) {
+        if ((_commandTurn || event.type == 'command_output') &&
+            _entries
+                .skip(_turnStartIndex)
+                .any(
+                  (e) =>
+                      e.kind == EntryKind.assistant &&
+                      e.id != _streamId &&
+                      e.text == text,
+                )) {
+          _entries.removeWhere((e) => e.id == _streamId && e.text == text);
+          _finishStream();
+        } else if (_streamId != null) {
           // A complete SDK message is authoritative, not another delta.
           _replace(
             _streamId!,

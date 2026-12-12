@@ -2,7 +2,7 @@ import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp, mkdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {join, resolve} from 'node:path';
-import {createHmac} from 'node:crypto';
+import {createHmac,randomUUID} from 'node:crypto';
 import type {Options} from '@anthropic-ai/claude-agent-sdk';
 import {createBridge, challengeProof, type BridgeOptions} from '../src/server.js';
 import {SessionStore, titleFromMessage} from '../src/store.js';
@@ -90,7 +90,7 @@ test('config normalizes address, trims key, routes helper models and forces bear
   await f.request('PUT', '/v1/config', {...profile, baseUrl: 'https://api.anthropic.com/v1'});
   env = f.config.executionEnv(); assert.equal(env.ANTHROPIC_DEFAULT_HAIKU_MODEL, undefined); assert.equal(env.ANTHROPIC_DEFAULT_OPUS_MODEL, undefined);
   const openai = await f.request('PUT', '/v1/config', {...profile, protocol: 'openai-chat', authType: 'api-key'});
-  assert.equal(openai.json().authType, 'bearer');
+  assert.equal(openai.json().authType, 'api-key');
   const invalid = await f.request('PUT', '/v1/config', {...profile, baseUrl: 'ftp://relay.test'});
   assert.equal(invalid.statusCode, 400); assert.equal(invalid.json().error.code, 'VALIDATION_ERROR'); assert.equal(invalid.json().error.field, 'baseUrl');
   assert.equal((await f.request('PUT', '/v1/config', {...profile, credential: '   '})).json().error.field, 'credential');
@@ -114,7 +114,7 @@ test('OpenAI profiles run the CLI through the loopback adapter, which never sees
   assert.ok(!JSON.stringify(env).includes('relay-secret-credential'));
   f.queries[0]!.query.end(); await until(() => f.store.get(id).status === 'idle');
   await f.request('PUT', '/v1/config', {...profile, protocol: 'openai-chat', credential: 'rotated-credential'});
-  assert.deepEqual(updates.at(-1), {authType:'bearer',diagnostics:f.config.diagnostics,protocol: 'openai-chat', baseUrl: 'https://relay.example.test', credential: 'rotated-credential'});
+  assert.deepEqual(updates.at(-1), {authType:'api-key',diagnostics:f.config.diagnostics,protocol: 'openai-chat', baseUrl: 'https://relay.example.test', credential: 'rotated-credential'});
   await f.request('POST', '/v1/sessions/' + id + '/messages', {text: 'again'}); assert.equal(started.length, 1);
   f.queries[1]!.query.end(); await until(() => f.store.get(id).status === 'idle');
   await f.app.close(); assert.equal(closed, 1);
@@ -292,7 +292,7 @@ test('turns typed in the CLI are imported from the Claude transcript into the de
   const events = f.store.replay(id, before).events;
   assert.ok(events.findIndex(e => e.payload.source === 'cli') < events.findLastIndex(e => e.type === 'status'));
   assert.equal(f.store.get(id).title, 'Explain the build');
-  assert.equal(f.store.get(id).transcriptOffset, undefined);
+  assert.ok(f.store.get(id).transcriptOffset !== undefined, 'retry an incomplete final line');
 });
 
 test('a CLI interrupted by a bridge crash is imported when the bridge starts again', async t => {
@@ -310,4 +310,134 @@ test('a CLI interrupted by a bridge crash is imported when the bridge starts aga
   assert.deepEqual(store.replay(s.id).events.filter(e => e.type === 'user_message').map(e => e.payload.text), ['typed before the crash']);
   assert.equal(store.get(s.id).transcriptOffset, undefined);
   store.close();
+});
+
+test('an interrupted append is retried on restart and desktop clear survives another restart', async t => {
+  const dir = await tempDir(t), cwd = join(dir,'workspace'), state = join(dir,'state');
+  const env = {CLAUDE_CONFIG_DIR:join(dir,'config')}, redactor = new Redactor();
+  const project = transcriptDir(env.CLAUDE_CONFIG_DIR,cwd), root = randomUUID();
+  await mkdir(project,{recursive:true});
+  const path = join(project,root+'.jsonl');
+  const open = () => {
+    const store = new SessionStore(state,redactor);
+    return new Executor(store,new ConfigManager(state,redactor,env));
+  };
+  let executor = open();
+  const {id} = executor.store.create(cwd,'desktop','Retained');
+  executor.store.update(id,{claudeSessionId:root,transcriptOffset:0,transcriptStarted:Date.now()});
+  executor.store.close();
+  await writeFile(path,line({type:'user',uuid:randomUUID(),message:{content:'first'}})+'{"type":"assistant",');
+  executor = open();
+  assert.equal(executor.store.get(id).transcriptOffset,0);
+  assert.equal(executor.store.replay(id).events.filter(e => e.payload.source === 'cli').length,1);
+  executor.store.close();
+  await writeFile(path,'"message":{"content":"second"}}\n',{flag:'a'});
+  executor = open();
+  assert.equal(executor.store.get(id).transcriptOffset,undefined);
+  assert.deepEqual(executor.store.replay(id).events.filter(e => e.payload.source === 'cli').map(e => e.payload.text),['first','second']);
+  await assert.rejects(executor.command(id,'/clear',false),{code:'INVALID_COMMAND'});
+  assert.equal(executor.store.get(id).claudeSessionId,root);
+  await executor.command(id,'/clear',true);
+  executor.store.close();
+  executor = open();
+  assert.equal(executor.store.get(id).claudeSessionId,undefined);
+  assert.equal(executor.store.get(id).title,'Retained');
+  assert.equal(executor.store.replay(id).events.filter(e => e.type === 'context_cleared').length,1);
+  executor.store.close();
+});
+
+test('a successful clear receipt without a successor starts the SDK fresh', async t => {
+  const configDir = await tempDir(t);
+  const f = await fixture(t,{}, {CLAUDE_CONFIG_DIR:configDir});
+  await f.request('PUT','/v1/config',profile);
+  const id = await f.create('cli');
+  await f.executor.terminal(id);
+  const root = f.store.get(id).claudeSessionId!;
+  const dir = transcriptDir(configDir,f.cwd);
+  await mkdir(dir,{recursive:true});
+  await writeFile(join(dir,root+'.jsonl'),line({type:'system',subtype:'local_command',commandRun:{command:'clear'},
+    uuid:randomUUID(),sessionId:root,cwd:f.cwd,content:'<local-command-stdout></local-command-stdout>'}));
+  await f.executor.interrupt(id);
+  await f.executor.switchMode(id,'desktop');
+  await f.executor.startMessage(id,'after clear');
+  assert.equal(f.queries[0]!.options.resume,undefined);
+  assert.equal(f.queries[0]!.options.sessionId,undefined);
+  assert.equal(f.store.replay(id).events.filter(e => e.type === 'context_cleared').length,1);
+  f.queries[0]!.query.end();
+});
+
+test('2.1.337 chains launch-linked clears and a history-linked clear-only file without crossing sessions',async t=>{
+  const configDir = await tempDir(t);
+  const f = await fixture(t,{}, {CLAUDE_CONFIG_DIR:configDir});
+  await f.request('PUT','/v1/config',profile);
+  const id = await f.create('cli','Keep title');
+  await f.executor.terminal(id);
+  const root = f.store.get(id).claudeSessionId!;
+  const dir = transcriptDir(configDir,f.cwd);
+  await mkdir(dir,{recursive:true});
+  const user = (content:string) => line({type:'user',uuid:randomUUID(),message:{content}});
+  await writeFile(join(dir,root+'.jsonl'),user('/clear')+user('first'));
+  const started = f.store.get(id).transcriptStarted!;
+  const history = [];
+  let previous = root;
+  for (const [index,text] of ['second','third','','other'].entries()) {
+    const sessionId = randomUUID(), parentUuid = randomUUID(), time = started + 100*index;
+    const origin = text === 'other' ? randomUUID() : root;
+    history.push(line({display:'/clear',sessionId:text==='other'?origin:previous,timestamp:time,project:f.cwd}));
+    const receipt = {type:'system',subtype:'local_command',commandRun:{command:'clear'},content:'<local-command-stdout></local-command-stdout>',
+      sessionId,parentUuid,cwd:f.cwd,timestamp:new Date(time).toISOString(),uuid:randomUUID()};
+    await writeFile(join(dir,sessionId+'.jsonl'),
+      line({type:'user',uuid:parentUuid,message:{content:'<command-name>/clear</command-name>'}})+line(receipt)+
+      (text ? user(text)+line({type:'assistant',session_id:origin,sessionId,uuid:randomUUID(),message:{content:'answer'}}) : ''));
+    if (text!=='other') previous = sessionId;
+  }
+  await writeFile(join(configDir,'history.jsonl'),history.join(''));
+  await f.executor.switchMode(id,'desktop');
+  assert.equal(f.store.get(id).claudeSessionId,previous);
+  assert.equal(f.store.get(id).title,'Keep title');
+  const imported = () => f.store.replay(id).events.filter(e=>e.payload.source==='cli').map(e=>e.payload.text ?? e.type);
+  const expected = ['/clear','first','context_cleared','second','answer','context_cleared','third','answer','context_cleared'];
+  assert.deepEqual(imported(),expected);
+  f.store.update(id,{claudeSessionId:root,transcriptStarted:started,transcriptOffset:0});
+  await f.executor.startMessage(id,'next');
+  assert.deepEqual(imported(),expected);
+  assert.equal(f.queries[0]!.options.resume,previous);
+  f.queries[0]!.query.end();
+});
+
+test('desktop commands validate mode, confirmation, session scope and SDK availability',async t=>{
+  const f=await fixture(t);
+  await f.request('PUT','/v1/config',profile);
+  const id=await f.create(), other=await f.create();
+  const url='/v1/sessions/'+id+'/commands';
+  const run=(text:string,confirmed=false)=>f.request('POST',url,{text,confirmed});
+  assert.equal((await run('/help')).json().commands.length,4);
+  for (const text of ['/rename','/clear','/help x','/unknown','/compact']) assert.equal((await run(text)).statusCode,400);
+  assert.equal(f.queries.length,0);
+  assert.equal(f.store.get(id).title,'');
+  await run('/rename Two  words');
+  await run('/model alternate');
+  assert.equal(f.store.get(id).model,'alternate');
+  assert.equal(f.store.get(id).title,'Two  words');
+  assert.equal(f.store.get(other).model,profile.model);
+  await f.executor.startMessage(id,'hello');
+  const q=f.queries[0]!.query;
+  q.push({type:'system',subtype:'init',session_id:randomUUID(),slash_commands:['compact','color'],terminal_slash_commands:['color']});
+  assert.equal((await run('/clear',true)).statusCode,409);
+  q.end(); await until(()=>f.store.get(id).status==='idle');
+  assert.equal((await run('/color')).json().error.code,'CLI_ONLY');
+  assert.equal(f.executor.commands(other).length,4);
+  assert.equal((await run('/compact keep  names')).statusCode,200);
+  const compact=f.queries[1]!.query;
+  compact.push({type:'system',subtype:'local_command_output',content:'done'});
+  compact.push({type:'result',result:'done'});
+  compact.end(); await until(()=>f.store.get(id).status==='idle');
+  assert.ok(f.store.replay(id).events.some(e=>e.type==='command_output' && e.payload.text==='done'));
+  assert.equal((await run('/clear',true)).statusCode,200);
+  assert.equal(f.store.get(id).claudeSessionId,undefined);
+  assert.equal(f.store.replay(id).events.filter(e=>e.type==='context_cleared').length,1);
+  await f.executor.switchMode(id,'cli');
+  assert.equal((await run('/clear',true)).statusCode,409);
+  await f.executor.terminal(id);
+  assert.equal(f.spawns[0]!.args[0],'--session-id');
 });

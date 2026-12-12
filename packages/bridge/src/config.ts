@@ -40,11 +40,8 @@ const settingsShape = {
   permissionMode: permissionSchema.default('default'),
   localForward: z.boolean().default(true), confirmPhone: z.boolean().default(true),
 };
-/** OpenAI-compatible upstreams only accept Bearer credentials. */
-const forceBearer = <T extends {protocol: Protocol; authType: 'api-key' | 'bearer'}>(value: T): T =>
-  value.protocol === 'anthropic' ? value : {...value, authType: 'bearer'};
-export const profileSchema = z.object(settingsShape).strict().transform(forceBearer);
-export const configInputSchema = z.object({...settingsShape, credential: z.string().trim().min(1).max(16384)}).strict().transform(forceBearer);
+export const profileSchema = z.object(settingsShape).strict();
+export const configInputSchema = z.object({...settingsShape, credential: z.string().trim().min(1).max(16384)}).strict();
 export type Profile = z.output<typeof profileSchema>;
 export type ConfigInput = z.input<typeof configInputSchema>;
 

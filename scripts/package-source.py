@@ -46,7 +46,7 @@ def source_files():
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--output', default='/sdcard/Download/DSH-Go/claude-code-go-source-0.3.0.zip')
+    parser.add_argument('--output', default='/sdcard/Download/DSH-Go/claude-code-go-source-0.3.1.zip')
     args = parser.parse_args()
     output = Path(args.output).expanduser().resolve()
     output.parent.mkdir(parents=True, exist_ok=True)

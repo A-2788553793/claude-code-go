@@ -15,7 +15,7 @@ import java.util.concurrent.TimeUnit
 
 class OutputSync(private val context: Context, private val store: ManagedRuntimeStore) {
     private val prefs = context.getSharedPreferences("delivery", Context.MODE_PRIVATE)
-    private val downloads = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),"Claude-code-go")
+    val downloads = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),"Claude-code-go")
     private val permitted get() = if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager()
         else context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
     val direct get() = prefs.getBoolean("direct",false)

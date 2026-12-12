@@ -73,7 +73,7 @@ class ModelCatalogException implements Exception {
 /// | protocol | request | auth |
 /// |---|---|---|
 /// | anthropic | `GET {base}/v1/models?limit=1000`, paged by `after_id` | x-api-key or Bearer, plus `anthropic-version` |
-/// | openai-chat / openai-responses | `GET {base}/v1/models` | Bearer |
+/// | openai-chat / openai-responses | `GET {base}/v1/models` | x-api-key or Bearer |
 class ModelCatalog {
   ModelCatalog({
     http.Client? client,
@@ -108,7 +108,7 @@ class ModelCatalog {
     final headers = <String, String>{
       'Accept': 'application/json',
       if (anthropic) 'anthropic-version': '2023-06-01',
-      if (anthropic && authType != 'bearer')
+      if (authType != 'bearer')
         'x-api-key': key
       else
         'Authorization': 'Bearer $key',

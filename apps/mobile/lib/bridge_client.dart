@@ -171,6 +171,18 @@ class BridgeClient {
 
   Future<JsonMap> events(String id, int after) =>
       request('GET', '/v1/sessions/$id/events', query: {'after': '$after'});
+  Future<List<JsonMap>> commands(String id) async {
+    final data = await request('GET', '/v1/sessions/$id/commands');
+    return (data['commands'] as List).map(objectMap).toList();
+  }
+
+  Future<JsonMap> command(String id, String text, {bool confirmed = false}) =>
+      request(
+        'POST',
+        '/v1/sessions/$id/commands',
+        body: {'text': text, 'confirmed': confirmed},
+      );
+
   Future<void> sendMessage(String id, String text) async {
     await request('POST', '/v1/sessions/$id/messages', body: {'text': text});
   }

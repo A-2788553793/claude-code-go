@@ -34,6 +34,22 @@ class MessageCard extends StatelessWidget {
   final bool enabled;
   @override
   Widget build(BuildContext context) => switch (entry.kind) {
+    EntryKind.cleared => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 16),
+      child: Row(
+        children: [
+          const Expanded(child: Divider()),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Text(
+              tr(context, 'Context cleared'),
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
+          const Expanded(child: Divider()),
+        ],
+      ),
+    ),
     EntryKind.thinking => ExpansionTile(
       key: ValueKey(entry.state),
       tilePadding: EdgeInsets.zero,

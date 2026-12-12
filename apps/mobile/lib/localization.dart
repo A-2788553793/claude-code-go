@@ -37,6 +37,11 @@ String tr(
   parameters,
 );
 
+String defaultProfileName(BuildContext context) =>
+    Localizations.localeOf(context).languageCode == 'en'
+    ? 'New profile'
+    : zhTranslations['Default profile name']!;
+
 const failureLabels = <String, (String, String)>{
   'HTTP_400': (
     'Model or parameters rejected',

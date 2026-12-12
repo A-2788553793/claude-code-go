@@ -3,6 +3,8 @@ package dev.claudecodego
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.os.FileUriExposedException
+import android.os.StrictMode
 import android.provider.DocumentsContract
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
@@ -23,6 +25,24 @@ fun resolveDelivery(path: String, workspace: File, output: File): File? {
 fun mime(file: File) = MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase()) ?: "*/*"
 
 object FileOpener {
+    private const val MT = "bin.mt.plus"
+
+    fun mtInfo(activity: Activity): Map<String,Any> {
+        val pm = activity.packageManager
+        val app = runCatching { pm.getApplicationInfo(MT, 0) }.getOrNull() ?: return emptyMap()
+        val info = mutableMapOf<String,Any>("installed" to true)
+        runCatching {
+            val icon = pm.getApplicationIcon(app)
+            val bitmap = android.graphics.Bitmap.createBitmap(96,96,android.graphics.Bitmap.Config.ARGB_8888)
+            icon.setBounds(0,0,96,96)
+            icon.draw(android.graphics.Canvas(bitmap))
+            val bytes = java.io.ByteArrayOutputStream()
+            bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,bytes)
+            info["icon"] = android.util.Base64.encodeToString(bytes.toByteArray(),android.util.Base64.NO_WRAP)
+        }
+        return info
+    }
+
     fun resolve(path: String) = runCatching {
         resolveDelivery(path,NativeHub.installer.store.workspace,NativeHub.output.root)
     }.getOrNull()
@@ -41,12 +61,44 @@ object FileOpener {
         return mapOf("entries" to entries)
     }
 
+    private fun openMtDownloads(activity: Activity) {
+        // MT 2.26.12 navigates to a directory only with its real public path.
+        // Never pass a caller-supplied path or the private output staging area.
+        val directory = Uri.fromFile(NativeHub.output.downloads).buildUpon().appendPath("").build()
+        val intent = Intent(Intent.ACTION_VIEW)
+            .setClassName(MT, "$MT.OpenFileActivity")
+            .setDataAndType(directory, "resource/folder")
+        try {
+            activity.startActivity(intent)
+        } catch (_: FileUriExposedException) {
+            // Android checks file URIs before dispatch. Limit the compatibility
+            // retry to this explicit activity and restore the process policy.
+            val previous = StrictMode.getVmPolicy()
+            try {
+                StrictMode.setVmPolicy(StrictMode.VmPolicy.Builder().build())
+                activity.startActivity(intent)
+            } finally {
+                StrictMode.setVmPolicy(previous)
+            }
+        }
+    }
+
     fun launch(activity: Activity, method: String, path: String) {
         val intent = when (method) {
             "openUrl" -> Intent(Intent.ACTION_VIEW,Uri.parse(path).also { require(it.scheme in listOf("http","https")) })
             "openOutput" -> {
+                if (path == "mt") return openMtDownloads(activity)
                 val uri = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents","primary:Download/Claude-code-go")
-                Intent(Intent.ACTION_VIEW).setDataAndType(uri, DocumentsContract.Document.MIME_TYPE_DIR)
+                val folder = Intent(Intent.ACTION_VIEW).setDataAndType(uri, DocumentsContract.Document.MIME_TYPE_DIR)
+                when (path) {
+                    "system" -> {
+                        val handlers = activity.packageManager.queryIntentActivities(folder, android.content.pm.PackageManager.MATCH_SYSTEM_ONLY)
+                        val handler = handlers.firstOrNull { it.activityInfo.packageName.endsWith(".documentsui") }
+                            ?: handlers.firstOrNull() ?: throw android.content.ActivityNotFoundException()
+                        folder.setPackage(handler.activityInfo.packageName)
+                    }
+                    else -> Intent.createChooser(folder,null)
+                }
             }
             else -> {
                 val file = requireNotNull(resolve(path))
@@ -58,9 +110,6 @@ object FileOpener {
                 Intent.createChooser(action.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),null)
             }
         }
-        try { activity.startActivity(intent) } catch (e: android.content.ActivityNotFoundException) {
-            if (method != "openOutput") throw e
-            activity.startActivity(Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS))
-        }
+        activity.startActivity(intent)
     }
 }

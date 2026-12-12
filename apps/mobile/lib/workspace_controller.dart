@@ -814,6 +814,43 @@ class WorkspaceController extends ChangeNotifier {
     }
   }
 
+  Future<bool> runCommand(
+    String id,
+    String text, {
+    bool confirmed = false,
+  }) async {
+    final client = _client;
+    if (!connected ||
+        client == null ||
+        id != selectedSessionId ||
+        sending ||
+        executionStatus == 'running' ||
+        session?.mode != SessionMode.desktop) {
+      return false;
+    }
+    sending = true;
+    error = null;
+    _notify();
+    try {
+      final response = await client.command(id, text, confirmed: confirmed);
+      if (_client != client || _disposed) return false;
+      if (response['session'] != null) {
+        final updated = GoSession.fromJson(objectMap(response['session']));
+        sessions = [for (final s in sessions) s.id == id ? updated : s];
+        if (text.startsWith('/model ') && updated.model != null) {
+          await rememberModel(profile, updated.model!);
+        }
+      }
+      return true;
+    } catch (e) {
+      if (_client == client) _fail(e);
+      return false;
+    } finally {
+      sending = false;
+      _notify();
+    }
+  }
+
   Future<bool> sendMessage(String text) async {
     final client = _client;
     final id = selectedSessionId;

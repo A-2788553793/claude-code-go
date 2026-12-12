@@ -57,44 +57,128 @@ class _SettingsScreenState extends State<SettingsScreen>
     _load(c.profile);
   }
 
-  Widget _delivery() => Card(
-    child: Column(
-      children: [
-        ListTile(
-          title: Text(tr(context, 'Deliverables')),
-          subtitle: Text(
-            [
-              'Download/Claude-code-go',
-              tr(context, switch (output['mode']) {
-                'direct' => 'Save directly',
-                'private' =>
-                  'Private storage only. Grant storage access to export.',
-                _ => 'One-way sync to Downloads',
-              }),
-              tr(
-                context,
-                'Restart Linux after permission changes. Without access, reinstalling may create duplicates and files from other apps are hidden.',
+  Future<void> _openFolder() async {
+    JsonMap mt = {};
+    try {
+      mt = await c.native.invoke('mtInfo');
+    } catch (_) {
+      // Older Android hosts have no MT integration.
+    }
+    if (!mounted) return;
+    final icon = mt['icon'];
+    await showModalBottomSheet<void>(
+      context: context,
+      builder: (sheet) {
+        String? warning;
+        return StatefulBuilder(
+          builder: (ctx, refresh) {
+            Widget choice(
+              String title,
+              Widget leading,
+              String target,
+            ) => ListTile(
+              leading: leading,
+              title: Text(tr(ctx, title)),
+              onTap: () async {
+                try {
+                  await c.native.invoke('openOutput', {'path': target});
+                  if (ctx.mounted) Navigator.pop(ctx);
+                } catch (_) {
+                  if (ctx.mounted) {
+                    refresh(
+                      () => warning =
+                          'Cannot open this folder. Choose another app.',
+                    );
+                  }
+                }
+              },
+            );
+            return SafeArea(
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ListTile(
+                      title: Text(
+                        tr(ctx, 'Open with'),
+                        style: Theme.of(ctx).textTheme.titleMedium,
+                      ),
+                    ),
+                    if (warning != null)
+                      ListTile(title: Text(tr(ctx, warning!))),
+                    if (mt['installed'] == true)
+                      choice(
+                        'MT Manager',
+                        icon is String
+                            ? Image.memory(
+                                base64Decode(icon),
+                                width: 28,
+                                height: 28,
+                              )
+                            : const Icon(Icons.folder),
+                        'mt',
+                      ),
+                    choice(
+                      'System file manager',
+                      const Icon(Icons.folder_open),
+                      'system',
+                    ),
+                    choice('Other apps', const Icon(Icons.apps), 'chooser'),
+                    ListTile(
+                      title: Text(tr(ctx, 'Cancel')),
+                      onTap: () => Navigator.pop(ctx),
+                    ),
+                  ],
+                ),
               ),
-            ].join('\n'),
-          ),
-        ),
-        Wrap(
-          children: [
-            if (output['permitted'] != true)
-              TextButton(
-                onPressed: () async {
-                  await c.nativeAction('requestStorage');
-                  await refreshOutput();
-                },
-                child: Text(tr(context, 'Request access')),
-              ),
-            TextButton(
-              onPressed: () => c.nativeAction('openOutput'),
-              child: Text(tr(context, 'Open folder')),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _delivery() => Padding(
+    padding: const EdgeInsets.only(bottom: 16),
+    child: Card(
+      child: Column(
+        children: [
+          ListTile(
+            title: Text(tr(context, 'Deliverables')),
+            subtitle: Text(
+              [
+                'Download/Claude-code-go',
+                tr(context, switch (output['mode']) {
+                  'direct' => 'Save directly',
+                  'private' =>
+                    'Private storage only. Grant storage access to export.',
+                  _ => 'One-way sync to Downloads',
+                }),
+                tr(
+                  context,
+                  'Restart Linux after permission changes. Without access, reinstalling may create duplicates and files from other apps are hidden.',
+                ),
+              ].join('\n'),
             ),
-          ],
-        ),
-      ],
+          ),
+          Wrap(
+            children: [
+              if (output['permitted'] != true)
+                TextButton(
+                  onPressed: () async {
+                    await c.nativeAction('requestStorage');
+                    await refreshOutput();
+                  },
+                  child: Text(tr(context, 'Request access')),
+                ),
+              TextButton(
+                onPressed: _openFolder,
+                child: Text(tr(context, 'Open folder')),
+              ),
+            ],
+          ),
+        ],
+      ),
     ),
   );
   Future<void> _requests() async {
@@ -411,7 +495,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                       onPressed: saving || c.managedBusy
                           ? null
                           : () async {
-                              final name = tr(context, 'New workspace');
+                              final name = defaultProfileName(context);
                               if (!await _confirmDiscard() || !mounted) return;
                               setState(() {
                                 _load(
