@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 
 import '../localization.dart';
 import '../model_catalog.dart';
+import 'failure_card.dart';
 import '../models.dart';
 import '../theme.dart';
 import '../workspace_controller.dart';
@@ -18,6 +19,9 @@ class ModelConnectionDraft extends ChangeNotifier {
     for (final field in [baseUrl, credential, model, smallModel]) {
       field.addListener(notifyListeners);
     }
+    baseUrl.addListener(() {
+      if (_modelsAt != normalizeBaseUrl(baseUrl.text)) models = [];
+    });
     load(profile);
   }
   final baseUrl = TextEditingController(),
@@ -25,11 +29,13 @@ class ModelConnectionDraft extends ChangeNotifier {
       model = TextEditingController(),
       smallModel = TextEditingController();
   String protocol = 'anthropic', authType = 'api-key';
+  String _modelsAt = '';
   List<String> models = [];
   bool fetching = false, secretVisible = false;
 
   /// Kind of the last model-list failure, or null after a success.
   ModelCatalogFailure? failure;
+  JsonMap? diagnostic;
 
   /// English template of the last model-list failure (see [errorParameters]).
   String? fetchError;
@@ -42,12 +48,14 @@ class ModelConnectionDraft extends ChangeNotifier {
     smallModel.text = p.smallModel;
     protocol = p.protocol;
     authType = p.authType;
+    _modelsAt = normalizeBaseUrl(p.baseUrl);
     models = List.of(p.models);
     fetchError = null;
     notifyListeners();
   }
 
   void setProtocol(String value) {
+    if (protocol != value) models = [];
     protocol = value;
     notifyListeners();
   }
@@ -70,6 +78,7 @@ class ModelConnectionDraft extends ChangeNotifier {
 
   /// Saves the picked models; an empty main model takes the first one.
   void setModels(List<String> chosen) {
+    _modelsAt = normalizeBaseUrl(baseUrl.text);
     models = chosen;
     if (model.text.trim().isEmpty && chosen.isNotEmpty) {
       model.text = chosen.first;
@@ -90,6 +99,7 @@ class ModelConnectionDraft extends ChangeNotifier {
 
   /// Fetches the provider model list; null on failure ([fetchError] is set).
   Future<List<String>?> fetchModels(WorkspaceController c) async {
+    diagnostic = null;
     fetching = true;
     fetchError = null;
     failure = null;
@@ -97,6 +107,7 @@ class ModelConnectionDraft extends ChangeNotifier {
     try {
       return await c.fetchModels(applyTo(c.profile));
     } on ModelCatalogException catch (e) {
+      diagnostic = e.diagnostic;
       failure = e.failure;
       fetchError = e.template;
       errorParameters = e.parameters;
@@ -121,24 +132,37 @@ class ModelConnectionDraft extends ChangeNotifier {
   }
 }
 
-/// Uses the model list request as a connection test (2.1). Relays without a
-/// model list cannot be judged, so only definite failures ask before saving.
-Future<bool> testModelConnection(
+/// The user's save decision is independent of the model-list probe result.
+Future<({bool proceed, JsonMap? failure})> testModelConnection(
   BuildContext context,
   WorkspaceController c,
   ModelConnectionDraft draft,
 ) async {
+  final timer = Stopwatch()..start();
   final models = await draft.fetchModels(c);
-  if (models != null || !context.mounted) return true;
-  if (draft.failure == ModelCatalogFailure.notSupported ||
-      draft.failure == ModelCatalogFailure.http) {
-    return true;
-  }
+  if (models != null) return (proceed: true, failure: null);
+  final failure = <String, dynamic>{
+    'code': 'UNKNOWN',
+    ...?draft.diagnostic,
+    'elapsedMs': timer.elapsedMilliseconds,
+    'time': DateTime.now().toUtc().toIso8601String(),
+    'path': '/v1/models',
+  };
+  if (!context.mounted) return (proceed: false, failure: failure);
+
   final proceed = await showDialog<bool>(
     context: context,
     builder: (context) => AlertDialog(
       title: Text(tr(context, 'Connection test failed')),
-      content: Text(tr(context, draft.fetchError!, draft.errorParameters)),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(tr(context, draft.fetchError!, draft.errorParameters)),
+            FailureCard(info: failure),
+          ],
+        ),
+      ),
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context, false),
@@ -152,7 +176,7 @@ Future<bool> testModelConnection(
       ],
     ),
   );
-  return proceed == true;
+  return (proceed: proceed == true, failure: failure);
 }
 
 String protocolLabel(BuildContext context, String protocol) =>
@@ -318,7 +342,7 @@ class ModelConnectionFields extends StatelessWidget {
             context,
             key: 'model',
             field: draft.model,
-            label: tr(context, 'Model'),
+            label: tr(context, 'Default model for new sessions'),
             required: true,
           ),
           Row(

@@ -46,8 +46,9 @@ class RuntimeService : Service() {
             var diagnostics: RuntimeDiagnostics? = null
             try {
                 val json = JSONObject(raw)
-                val config = if (intent?.getBooleanExtra("managed", false) == true) RuntimeConfig.managed(NativeHub.installer, File(applicationInfo.nativeLibraryDir), json.getString("bridgeToken"), json.getInt("port"))
+                val base = if (intent?.getBooleanExtra("managed", false) == true) RuntimeConfig.managed(NativeHub.installer, File(applicationInfo.nativeLibraryDir), json.getString("bridgeToken"), json.getInt("port"))
                     else RuntimeConfig.from(NativeHub.jsonToNative(json) as Map<*, *>, filesDir)
+                val config = if (base.output != null) NativeHub.output.configure(base) else base
                 networkWarning = config.networkWarning
                 if (stopping) return@execute
                 val builder = config.builder(cacheDir.path, NativeHub.runtimePhoneToken(), NativeHub.rpc?.port ?: 8766)
@@ -78,6 +79,10 @@ class RuntimeService : Service() {
                 if (!healthy) throw NativeFailure("health_timeout", "Authenticated Bridge health did not become ready within 60 seconds")
                 update(true, "running", "Authenticated Bridge is ready" + (networkWarning?.let { "; " + it } ?: ""), true)
                 RuntimeNotification.foreground(this, 101, NativeStrings.get(this, NativeStrings.RUNTIME_RUNNING), NativeStrings.get(this, NativeStrings.STOP), Intent(this, RuntimeService::class.java).setAction("stop"))
+                if (config.output != null && !NativeHub.output.direct) {
+                    while (!child.waitFor(4,java.util.concurrent.TimeUnit.SECONDS) && !stopping) NativeHub.output.sync()
+                    NativeHub.output.sync()
+                }
                 val code = child.waitFor(); drain.join(1000)
                 if (!stopping) update(false, "exited", "Runtime process exited ($code)", diagnostic = diagnostics.snapshot())
             } catch (e: Exception) {

@@ -1,7 +1,7 @@
 import type { Options } from '@anthropic-ai/claude-agent-sdk';
 import { BridgeError } from './types.js';
 
-export interface SdkQuery extends AsyncIterable<unknown> { interrupt(): Promise<unknown>; close(): void }
+export interface SdkQuery extends AsyncIterable<unknown> { setModel?(model: string): Promise<void>; setPermissionMode?(mode: NonNullable<import('./types.js').Session['permissionMode']>): Promise<unknown>; interrupt(): Promise<unknown>; close(): void }
 export type QueryFactory = (params: {prompt: string; options: Options}) => SdkQuery | Promise<SdkQuery>;
 export const officialQuery: QueryFactory = async params => { const sdk = await import('@anthropic-ai/claude-agent-sdk'); return sdk.query(params); };
 export interface PtyProcess {

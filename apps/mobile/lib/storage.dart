@@ -194,3 +194,15 @@ class MemoryProfileStore implements ProfileStore {
     selected = selectedId;
   }
 }
+
+String _recentKey(ConnectionProfile p) =>
+    'recent.${p.id}.${p.protocol}.${normalizeBaseUrl(p.baseUrl)}';
+Future<List<String>> recentModels(ConnectionProfile p) async =>
+    (await SharedPreferences.getInstance()).getStringList(_recentKey(p)) ?? [];
+Future<void> rememberModel(ConnectionProfile p, String model) async {
+  final list = {model, ...await recentModels(p)}.take(3).toList();
+  await (await SharedPreferences.getInstance()).setStringList(
+    _recentKey(p),
+    list,
+  );
+}

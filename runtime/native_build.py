@@ -62,6 +62,33 @@ def patch_proot_rename_enosys(proot):
     source_path.write_text(source.replace(anchor, patched, 1))
 
 
+def patch_x86_64_rename(proot):
+    """Use renameat for translated legacy rename, keeping PRoot's saved layout."""
+    path = proot / "src/syscall/syscall.c"
+    source = path.read_text()
+    anchor = "\t\t\tstatus = translate_syscall_enter(tracee);\n\t\t\tsave_current_regs(tracee, MODIFIED);\n"
+    replacement = anchor + (
+        "\t\t\t/* Keep MODIFIED in rename layout for exit and cwd tracking. */\n"
+        "\t\t\tif (status >= 0 && get_sysnum(tracee, ORIGINAL) == PR_rename\n"
+        "\t\t\t    && get_sysnum(tracee, CURRENT) == PR_rename) {\n"
+        "\t\t\t\tset_sysnum(tracee, PR_renameat);\n"
+        "\t\t\t\tpoke_reg(tracee, SYSARG_4, peek_reg(tracee, MODIFIED, SYSARG_2));\n"
+        "\t\t\t\tpoke_reg(tracee, SYSARG_3, AT_FDCWD);\n"
+        "\t\t\t\tpoke_reg(tracee, SYSARG_2, peek_reg(tracee, MODIFIED, SYSARG_1));\n"
+        "\t\t\t\tpoke_reg(tracee, SYSARG_1, AT_FDCWD);\n"
+        "\t\t\t}\n"
+    )
+    header = '#include "syscall/syscall.h"'
+    includes = "#include <fcntl.h>\n" + header
+    if source.count(anchor) != 1 or source.count(header) != 1:
+        raise RuntimeError("PROOT_X86_RENAME_PATCH_FAILED: unexpected syscall entry")
+    if replacement in source and includes in source:
+        return
+    if "PR_renameat" in source or includes in source:
+        raise RuntimeError("PROOT_X86_RENAME_PATCH_FAILED: conflicting translation")
+    path.write_text(source.replace(header, includes).replace(anchor, replacement))
+
+
 def build_native(args, cache, work):
     abi = LOCK["abis"][args.abi]
     ndk = pathlib.Path(args.ndk or os.environ.get("ANDROID_NDK_HOME", ""))
@@ -85,7 +112,10 @@ def build_native(args, cache, work):
         extract(fetch(LOCK[name], cache, args.offline), path, strip=1)
     patch_android_ashmem_string_header(proot)
     patch_proot_termination(proot)
-    patch_proot_rename_enosys(proot)
+    if args.abi == "x86_64":
+        patch_x86_64_rename(proot)
+    else:
+        patch_proot_rename_enosys(proot)
     # Fixed ABI capabilities, never configure by executing target programs.
     shutil.copy2(ROOT / "runtime/talloc-android-replace.h", prefix / "include/replace.h")
     shutil.copy2(talloc / "talloc.h", prefix / "include/talloc.h")

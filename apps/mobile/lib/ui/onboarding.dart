@@ -43,7 +43,7 @@ class _OnboardingStepsState extends State<OnboardingSteps> {
     if (saving || !form.currentState!.validate()) return;
     setState(() => saving = true);
     try {
-      if (!await testModelConnection(context, c, draft)) return;
+      if (!(await testModelConnection(context, c, draft)).proceed) return;
       await c.saveModelConnection(draft.applyTo(c.profile));
       if (mounted) setState(() => editingModel = false);
     } catch (_) {

@@ -1,230 +1,168 @@
 # 修改计划
 
-> 记录准备做的修改。每一项写清楚：改什么、为什么改、改哪些文件、怎么验收。
-> 状态：**待做** / **进行中** / **已完成**
+## 修复 CLI 执行 `/clear` 后，后续对话无法同步到图形界面 · 待做
 
----
+### 现象与复现
 
-## 修改 1：在设置页说明四个「手机能力」的用途 · 待做
+1. 在图形界面打开一个已有对话的会话，切到 CLI，发送第一条消息并等 Claude 回复。
+2. 执行 `/clear`，再发送第二条消息并等 Claude 回复。
+3. 切回图形界面。能看到第一轮问答，看不到第二轮。此时继续发送消息，还可能恢复清空前的上下文。
 
-### 为什么改
+### 原因
 
-设置页「手机能力」里有四张卡片：无障碍、截屏、Shizuku、Root 服务。现在每张卡片下面只有一行技术说明，普通用户看不懂开了有什么用：
+Claude Code 2.1.337 实测中，`/clear` 会保留旧会话 A，并把之后的对话写入新会话 B 的 JSONL 文件。第二轮问答仍在 B 文件里。
 
-| 能力 | 现在的说明（中文） | 问题 |
+Bridge 启动 CLI 时只记录 A 的 `claudeSessionId` 和文件长度 `transcriptOffset`。退出时，`importCliTranscript()` 只从 A 的原位置往后读，随后清除读取位置。它没有跟踪 B，图形界面也就收不到 B 的消息。下次启动 SDK 或 CLI 时，Bridge 仍可能用 A 的 ID 恢复对话。
+
+### 预期效果
+
+手机侧仍是同一个会话，标题和历史记录保留。每次清空都在时间线里显示一条「已清空上下文」分隔线。分隔线之前的内容仅供查看，后续请求从清空后的上下文继续。
+
+### 修改步骤
+
+1. **追踪 CLI 切换后的会话。** 在 `transcript.ts` 中识别本次 CLI 运行产生的新旧会话关联。实测发现，新文件的部分记录同时包含指向旧会话的 `session_id` 和指向新会话的 `sessionId`。先用脱敏样本验证这些字段在连续清空时的含义，再结合项目目录、本次运行范围和清空记录确认归属。不能仅按文件修改时间选择最新文件，也不能把用户输入的普通文本当作清空成功。
+2. **按顺序导入每段对话。** 在 `executor.ts` 中让正常退出、切回图形界面和 Bridge 重启补导入共用同一套逻辑。A 从启动时的偏移量读取，B 及后续确认属于本次运行的新文件从头读取。按实际顺序导入问答、工具调用和结果，在每次清空处追加一个 `context_cleared` 事件，避免重复显示原始命令和分隔线。
+3. **保存最新上下文。** 保持 Bridge 会话 ID 不变，更新底层 `claudeSessionId`、`claudeSessionConfirmed` 和导入进度。下一轮 SDK 和下次 CLI 都应恢复最后一个有效会话。单独验证执行 `/clear` 后未发消息就退出的情况。若已确认清空但新记录尚未生成，下一轮应启动空上下文，不能恢复 A。
+4. **处理异常与重复导入。** 若文件尚未写完、关联不明确或读取失败，保留可重试的导入进度，避免误导入同目录其他会话。利用消息 UUID 和清空边界标识去重，保证断线重连、重复切换和异常重启后不会重复追加。旧会话缺少新增字段时仍应正常打开。
+5. **显示清空分隔线。** 手机端 reducer 处理 `context_cleared`，结束上一段的流式显示和待审批状态，保留历史。时间线显示「已清空上下文 / Context cleared」。分隔线只用于展示，不作为用户消息发送给模型。
+
+### 涉及文件
+
+| 范围 | 文件 | 主要改动 |
 | --- | --- | --- |
-| 无障碍 | 界面元素树、手势和系统按键 | 用户不知道"界面元素树"是什么 |
-| 截屏 | 无障碍截图或 MediaProjection | MediaProjection 其实还没实现，这句话会误导用户 |
-| Shizuku | 可选的 Shell 身份 UserService | 全是术语 |
-| Root 服务 | 可选的 Android 主机 root · 非 PRoot root | 看不出它和 App 里的 Linux 环境有什么区别 |
+| Bridge | `packages/bridge/src/transcript.ts`、`executor.ts` | 识别会话切换、分段导入、恢复最新上下文 |
+| 持久化 | `packages/bridge/src/types.ts`、`store.ts` | 按需保存导入进度、清空状态，兼容旧数据 |
+| 手机端 | `apps/mobile/lib/models.dart`、`event_reducer.dart`、`ui/message_cards.dart` | 处理清空事件并显示分隔线 |
+| 中英文 | `apps/mobile/lib/l10n/translations.dart`、`localization.dart` | 补齐新增提示的中英文文案 |
+| 测试与协议 | `packages/bridge/test/`、`apps/mobile/test/`、`docs/protocol.md` | 补充回归测试，说明事件和恢复规则 |
 
-用户也不知道这几项之间有依赖：截屏要先开无障碍，Shizuku 要先装 Shizuku App。
+### 验收清单
 
-截屏卡片还会让人误以为要单独申请。实际上，截屏权限在申请无障碍时已经一起申请了（`accessibility_service.xml` 里写了 `canTakeScreenshot="true"`）。在 Android 11 及以上，开了无障碍，截屏就自动能用。截屏卡片上的「请求」按钮也不会申请任何权限，只是查一下当前状态。截屏卡片保留，但说明里要讲清楚这一点。
+- [ ] 未执行 `/clear` 时，原有 CLI 对话和工具记录同步正常。
+- [ ] 清空一次后，图形界面按「第一轮问答 → 已清空上下文 → 第二轮问答」显示，内容完整且不重复。
+- [ ] 连续清空多次，每次只显示一条分隔线。切回图形界面继续提问，再进入 CLI，均使用最后一次清空后的上下文。
+- [ ] 清空后直接退出，即使没有发送新消息，下一轮也不会带回旧上下文。
+- [ ] 同一工作目录并行运行两个会话，清空其中一个，另一个的消息不会被导入或修改。
+- [ ] 断线重连、重新打开历史、Bridge 异常重启后，消息和分隔线不丢失、不重复，旧会话仍可正常打开。
+- [ ] Bridge 和 Flutter 自动化测试全部通过。用项目锁定版本的真实 CLI 复测上述流程，核对实际恢复的会话 ID 和请求上下文。
 
-### 改成什么样
-
-1. **把卡片上的一行说明改成大白话**，一眼能看懂用途：
-
-   | 能力 | 新的一行说明（中文） | 英文 |
-   | --- | --- | --- |
-   | 无障碍 | 让 AI 看懂屏幕内容，并帮你点击、滑动、输入文字 | Lets the AI read the screen and tap, swipe and type for you |
-   | 截屏 | 让 AI 截图查看屏幕。Android 11+ 开启无障碍后自动可用，无需单独申请 | Lets the AI take screenshots. On Android 11+ it turns on with Accessibility; no separate permission needed |
-   | Shizuku | 可选：让 AI 以 ADB 权限执行系统命令，需要安装 Shizuku | Optional: run system commands with ADB-level access; needs the Shizuku app |
-   | Root 服务 | 可选：让 AI 以 root 权限执行命令，需要手机已 root | Optional: run commands as root; requires a rooted phone |
-
-   卡片前面仍然显示「可用 · 」或「未启用 · 」。
-
-2. **每张卡片加一个「ⓘ」按钮**，点开后弹出底部面板（BottomSheet），内容分三段：
-
-   - **开启后 AI 能做什么**
-   - **开启前需要准备什么**
-   - **注意事项**
-
-   四个面板的内容：
-
-   **无障碍**
-   - 能做什么：读取当前屏幕上的按钮、文字和输入框；点击、滑动；往输入框里填文字；按返回、主页、最近任务、下拉通知栏。
-   - 需要准备：在系统「无障碍」设置里找到 Claude Code Go 并打开。
-   - 注意：这是让 AI 操作手机的基础。不开的话，点击、滑动、输入、截屏都用不了。
-
-   **截屏**
-   - 能做什么：截取当前屏幕给 AI 看。适合按钮没有文字、只能看图判断的情况。
-   - 需要准备：只要开启无障碍就行，不用再单独申请截屏权限。手机系统需要 Android 11 或更高。
-   - 注意：Android 10 及以下可以开无障碍，但不支持截屏。银行、支付等受保护的页面可能截不到。
-
-   **Shizuku**
-   - 能做什么：以 ADB 调试身份执行系统命令，比如安装/卸载应用、修改系统设置、查看系统状态。
-   - 需要准备：安装 Shizuku（v13 或更高）并让它保持运行，然后在 Shizuku 里给本 App 授权。
-   - 注意：权限比普通 App 大。不需要执行系统命令就不用开。
-
-   **Root 服务**
-   - 能做什么：以 root（最高权限）执行命令，几乎可以修改系统的任何东西。
-   - 需要准备：手机已经 root（比如装了 Magisk），并在弹窗里允许本 App。
-   - 注意：这是真正的手机 root，和 App 内 Linux 环境里模拟出来的 root 不是一回事。权限最大、风险最高，不需要就别开。
-
-3. **分组说明顺便补一句**，放在「手机能力」标题下面现有说明之前：
-
-   - 中文：开启后 AI 才能操作你的手机。一般只开「无障碍」和「截屏」就够了。
-   - 英文：These let the AI operate your phone. Accessibility and Screen capture are enough for most uses.
-
-### 要改的文件
-
-| 文件 | 改动 |
-| --- | --- |
-| [apps/mobile/lib/ui/settings_screen.dart](../apps/mobile/lib/ui/settings_screen.dart) | `_capability()` 多接收一个「详细说明」参数，在操作按钮前加 `IconButton(Icons.info_outline)`，点开 `showModalBottomSheet` 显示说明；四处调用改用新文案 |
-| [apps/mobile/lib/l10n/translations.dart](../apps/mobile/lib/l10n/translations.dart) | 加上新的英文文案和对应中文；删掉不再使用的旧文案（约第 112–120 行） |
-
-不改原生代码（Kotlin），也不改各项能力的实际行为。
-
-### 验收
-
-- 中文和英文界面下，四张卡片的说明都是新文案，没有漏翻译的英文。
-- 点每张卡片的「ⓘ」都能弹出对应说明，内容和上面一致，可以滑动关闭。
-- 截屏卡片的说明里写明：Android 11+ 只需开启无障碍，不用单独申请。
-- 「ⓘ」按钮在 App 忙碌（`c.busy`）时也能点；原来的「打开设置 / 请求」按钮行为不变。
-- 小屏手机上卡片不溢出：标题、说明、ⓘ 和操作按钮都能显示完整。
-- `flutter analyze` 和 `flutter test` 通过。
-
----
-
-## 修改 2：CLI 终端里的文字全部带下划线 · 待做
+## 增加设置页「交付文件」卡片与「默认工作区路径」之间的间距 · 待做
 
 ### 现象
 
-切到 CLI 模式后，Claude Code 输出的几乎所有文字下面都有下划线，颜色也偏暗。截图里的 `Claude Code v2.1.337`、`hello`、`Hi! What can I help you with today?` 都是这样。
+「默认工作区路径」的浮动标签几乎贴在「交付文件」卡片的下边框上，两个设置项看起来挤在一起。
 
-### 原因
+### 修改方案
 
-问题在终端组件 `xterm` 4.0.0，不在我们自己的代码里。
+在 `apps/mobile/lib/ui/settings_screen.dart` 中，给 `_delivery()` 返回的卡片底部增加 **16dp 外间距**。间距随卡片一起显示或隐藏。保持卡片内部的文字、按钮、布局和其他设置项不变。
 
-- Claude Code 启动时会发一条终端控制指令 `ESC [ > 4 ; 2 m`，意思是"开启增强按键模式"（xterm 的 modifyOtherKeys）。这一步是推断，需要抓一次原始输出确认，见下面的「做法」第 3 步。
-- xterm 4.0.0 解析时把开头的 `>` 记了下来，但处理末尾 `m` 的函数 `_csiHandleSgr` 完全不看这个前缀，把这条指令当成普通的「设置文字样式」，参数是 4 和 2：
-  - 4 = 下划线
-  - 2 = 变暗
-- Claude Code 之后改样式时只改颜色，不会发"全部重置"，所以下划线和变暗一直留着，整屏文字都受影响。
+### 验收清单
 
-相关代码（pub 缓存里的 xterm-4.0.0）：
-- `lib/src/core/escape/parser.dart` 第 222–226 行：记下前缀 `>`
-- 同一文件第 279 行：`m` 直接交给 `_csiHandleSgr`
-- 同一文件第 410 行起：`_csiHandleSgr` 没有检查 `_csi.prefix`
+- [ ] 卡片显示时，下边框与「默认工作区路径」标签之间有明显留白。
+- [ ] 卡片隐藏时，页面不保留这段额外空白。
+- [ ] 在中英文界面、不同屏幕宽度和放大系统字体的情况下，标签均不与卡片边框重叠。
 
-### 做法
-
-1. 把 xterm 4.0.0 复制到 `apps/mobile/third_party/xterm/`，在 `apps/mobile/pubspec.yaml` 里用 `dependency_overrides` 指向它。修改 3 也要改 xterm，两个修改共用这一份副本。
-2. 在副本的 `_csiHandleSgr` 开头加一个判断：如果 `_csi.prefix != null`（也就是 `>`、`?` 这类带前缀的指令），直接忽略，不改文字样式。
-3. 动手前先确认原因：在 [terminal_pane.dart:99](../apps/mobile/lib/ui/terminal_pane.dart#L99) 临时把收到的原始数据打到日志里，看里面是否有 `\x1b[>4;2m`。如果不是这条，就按实际看到的指令调整第 2 步。
-4. 在副本目录里写一个 `PATCHES.md`，记录改了什么、为什么改，方便以后升级 xterm 时对照。
-
-备选做法：不复制 xterm，在 [terminal_pane.dart:99](../apps/mobile/lib/ui/terminal_pane.dart#L99) 写入终端之前，先把 `ESC [ > … m` 这类指令过滤掉。缺点是一条指令可能被拆在两段数据里，要自己拼接，容易漏。而且修改 3 无论如何都要改 xterm，所以不推荐。
-
-### 要改的文件
-
-| 文件 | 改动 |
-| --- | --- |
-| `apps/mobile/third_party/xterm/`（新增） | xterm 4.0.0 副本，修好 `_csiHandleSgr` |
-| [apps/mobile/pubspec.yaml](../apps/mobile/pubspec.yaml) | 加 `dependency_overrides: xterm: path: third_party/xterm` |
-| [apps/mobile/lib/ui/terminal_pane.dart](../apps/mobile/lib/ui/terminal_pane.dart) | 只在第 3 步临时加日志，确认后删掉 |
-
-### 验收
-
-- 进入 CLI，Claude Code 的欢迎界面、输入的内容和 AI 回复都没有下划线，也不再整体变暗。
-- 本来就该有下划线的地方，比如链接，仍然显示下划线。
-- 给副本加一个单元测试：写入 `\x1b[>4;2m` 后再写文字，文字没有下划线；写入 `\x1b[4m` 后再写文字，文字有下划线。
-- `flutter analyze` 和 `flutter test` 通过。
-
----
-
-## 修改 3：CLI 终端弹出的是「安全键盘」，改成普通键盘 · 待做
+## 在交付文件夹的「打开方式」中增加 MT 管理器 · 待做
 
 ### 现象
 
-在 CLI 里点终端打字，输入法会切成安全键盘（密码键盘）：没有联想、中文不好打，有的输入法还会提示"正在输入密码"。安全键盘只应该出现在填 API Key 这类隐私内容的地方。
+设置页「交付文件」卡片中的「打开文件夹」目前由 Android 系统选择应用。用户已安装 MT 管理器 2.26.12（包名 `bin.mt.plus`），但截图中的打开方式列表没有显示它。
 
-### 原因
+### 修改方案
 
-还是 xterm 4.0.0 的问题。它在 `lib/src/ui/custom_text_edit.dart` 第 162–169 行把输入框写死成：
+点击「打开文件夹」时，先显示与应用深色主题一致的底部菜单，标题为「打开方式」。按以下顺序提供选项。
 
-```dart
-autocorrect: false,
-enableSuggestions: false,
-enableIMEPersonalizedLearning: false,
-```
+1. **MT 管理器**。已安装时显示在首位，图标从设备上读取。指定包名 `bin.mt.plus`，尝试直接打开公共下载目录下的 `Download/Claude-code-go/`。未安装时隐藏此项。
+2. **系统文件管理器**。通过系统文件管理器打开交付目录。
+3. **其他应用**。调起原有的 Android 系统选择器，保留其他应用入口。
+4. **取消**。关闭菜单，停留在设置页。
 
-而我们在 [terminal_pane.dart:241](../apps/mobile/lib/ui/terminal_pane.dart#L241) 传的 `keyboardType: TextInputType.text` 改变不了这几项。
+包名只能确定目标应用，能否直接定位文件夹需要用 MT 管理器 2.26.12 真机验证。如果无法定位目录、应用不可用或启动失败，给出提示并允许改选其他方式。仅打开 MT 管理器首页不算定位成功。
 
-在安卓上：
-- Flutter 遇到 `enableSuggestions: false`，会给输入框加上「可见密码」类型（`TYPE_TEXT_VARIATION_VISIBLE_PASSWORD`）。
-- `enableIMEPersonalizedLearning: false` 会加上「无痕模式」标记。
+### 涉及文件
 
-国内大多数输入法（搜狗、讯飞、系统自带输入法等）看到这两个标记，就会切成安全键盘。
+- `AndroidManifest.xml` 在 `<queries>` 中声明 `bin.mt.plus`，供应用检查安装状态。
+- `FileOpener.kt` 和 `MainActivity.kt` 负责检测应用、读取图标、按选择打开目录和处理失败。
+- `apps/mobile/lib/ui/settings_screen.dart` 实现底部菜单，按安装状态显示选项。
+- `apps/mobile/lib/l10n/translations.dart` 和 `localization.dart` 补齐菜单及失败提示的中英文文案。
 
-### 做法
+### 验收清单
 
-1. 在修改 2 的 xterm 副本里，给 `TerminalView` 和 `CustomTextEdit` 加两个参数：
-   - `enableSuggestions`，默认 `true`
-   - `enableIMEPersonalizedLearning`，默认 `true`
+- [ ] 已安装 MT 管理器时，菜单首项显示其名称和图标。未安装时隐藏该项。
+- [ ] 在真机上确认选择 MT 管理器后进入 `Download/Claude-code-go/`，可以看到已导出的文件。
+- [ ] 无法直接打开目录时，有明确提示，仍可选择系统文件管理器或其他应用。
+- [ ] 「其他应用」能调起原有系统选择器。「取消」能关闭菜单。
+- [ ] 中英文界面均正常显示，文件生成、同步、存储权限和单个文件的打开方式保持不变。
 
-   `autocorrect` 保持 `false`，避免输入法自动改词，把错的内容发给终端。
-2. 把这两个参数透传到 `TextInputConfiguration`。
-3. [terminal_pane.dart:236](../apps/mobile/lib/ui/terminal_pane.dart#L236) 的 `TerminalView` 不用额外改，用默认值即可。如果想写清楚，可以显式传 `enableSuggestions: true`。
-4. API Key 等隐私输入框不动，继续用安全键盘：[model_connection.dart:388](../apps/mobile/lib/ui/model_connection.dart#L388) 和 [settings_screen.dart:726](../apps/mobile/lib/ui/settings_screen.dart#L726) 已经用 `obscureText` 处理过了。
+## 将新建配置的默认名称从「新工作区」改为「新配置」 · 待做
 
-### 要改的文件
+### 修改方案
 
-| 文件 | 改动 |
-| --- | --- |
-| `apps/mobile/third_party/xterm/lib/src/ui/custom_text_edit.dart` | 新增两个参数，透传到 `TextInputConfiguration` |
-| `apps/mobile/third_party/xterm/lib/src/terminal_view.dart` | `TerminalView` 新增同名参数，传给 `CustomTextEdit` |
-| `apps/mobile/third_party/xterm/PATCHES.md` | 记录这次改动 |
+在设置页点击「已保存的配置」右侧的「＋」时，将「配置名称」输入框的默认值改为「新配置」，英文为「New profile」。用户仍可自行改名。
 
-### 验收
+- 在 `apps/mobile/lib/ui/settings_screen.dart` 中调整新建配置时的名称赋值，替换当前使用的 `New workspace`。
+- 在 `apps/mobile/lib/localization.dart` 和 `apps/mobile/lib/l10n/translations.dart` 中区分默认名称与按钮提示。现有 `New profile` 的中文翻译是「新建配置」，用于「＋」按钮提示，保持不变。
+- 在 `apps/mobile/test/settings_flow_widgets_test.dart` 中补充中英文界面测试。
 
-- CLI 里点终端，弹出的是普通键盘，有联想，不提示"正在输入密码"。至少在两种输入法上试过，比如搜狗和系统自带输入法。
-- 中文拼音能正常上屏；英文、数字、退格、回车都正常。
-- 选中联想词后，终端里不会出现重复字符或多余的退格。
-- 底部的 Ctrl、Esc、Tab、方向键等快捷键行为不变。
-- 设置页和模型连接页的 API Key 输入框仍然是安全键盘。
+### 验收清单
 
----
+- [ ] 点击「＋」后，中文界面的「配置名称」预填「新配置」，英文界面预填「New profile」。
+- [ ] 保留默认名称或自行改名后保存，重新打开时显示保存的名称。
+- [ ] 已有配置不自动改名，包括原名为「新工作区」的配置。「＋」按钮提示和「未保存的配置」状态文字保持不变。
 
-## 修改 4：删除「Bridge restarted」提示 · 待做
+## 修复切换协议后 API 密钥选项消失、请求地址沿用旧协议的问题 · 待做
 
-### 现象
+### 现象与原因
 
-会话里出现英文提示：
+在设置页从 Anthropic 切到 OpenAI Chat Completions 或 OpenAI Responses 后，「认证方式」被隐藏，密钥框改名为「认证令牌」。截图中还保留了 Anthropic 官方地址和原模型，预览地址变成了 `https://api.anthropic.com/v1/chat/completions`。
 
-> Bridge restarted; prior executor state is unknown. Inspect running Claude processes before resuming explicitly.
+目前输入框仍能接收密钥，但手机端获取模型、提交配置和 Bridge 转发请求时都强制使用 Bearer，无法适配要求 `x-api-key` 的中转站。按 [OpenAI 官方认证说明](https://developers.openai.com/api/reference/overview)，OpenAI 官方 API 通过 Bearer 发送 API 密钥。用户只需填写密钥本身。
 
-后台服务被杀掉几次，就会叠几条一样的提示。
+### 修改方案
 
-### 为什么删
+1. **保留密钥入口。** 设置页和首次配置页切换协议后都显示「API 密钥」输入框，保留粘贴、显示和隐藏功能。明确提示直接粘贴密钥，无需手动添加 `Bearer` 前缀。Anthropic 原有的令牌登录选项继续可用。
+2. **按服务选择认证方式。** Anthropic 默认使用 `x-api-key`，两个 OpenAI 协议默认使用 `Authorization: Bearer`。自定义中转站可手动选择这两种方式，并在保存、重启及切换配置后保留选择。旧版 OpenAI 配置即使存有未生效的 `api-key` 默认值，升级后也应沿用原先实际使用的 Bearer，直到用户明确更改。
+3. **同步更新地址和模型。** 如果地址为空或仍是原协议的官方地址，切换时使用新协议的官方地址。保留用户填写的自定义中转站地址。立即更新请求预览，避免重复拼接 `/v1`。跨服务时提示重新确认密钥和模型，确认前不把原密钥发往新地址。不要自动覆盖已保存的原配置。
+4. **统一实际请求。** 手机端的「获取模型」、连接测试和 Bridge 的图形界面、CLI 上游请求使用同一认证设置。移除强制覆盖用户选择的逻辑，每次只发送选定的认证头。Bridge 本地令牌与上游密钥继续分开，日志和错误详情不得显示密钥。
 
-- **出现得很频繁**：后台服务（Bridge）被直接杀掉时就会出现，比如 App 被划掉、被系统省电清理、更新或强行停止。在手机上这很常见。
-- **建议没法照做**：它让用户"先检查还在运行的 Claude 进程"，但手机用户做不到。而且 Bridge 被杀时，它带着的 Claude 进程也已经一起结束了，没什么可检查的。
-- **没有翻译，还会重复**，看起来像出了大问题。
-- **删了不影响使用**：代码里没有地方读这条提示，测试也没用到它。会话被标成出错后，也照样能继续发消息、开 CLI。
+### 涉及文件
 
-### 做法
+- 手机端 `apps/mobile/lib/ui/model_connection.dart`、`models.dart`、`model_catalog.dart`、`workspace_controller.dart`，检查协议切换、旧配置兼容、密钥输入和模型请求。
+- Bridge 端 `packages/bridge/src/config.ts`、`protocol/server.ts`，调整 `forceBearer` 和上游请求头生成逻辑，同步更新 `docs/protocol.md`。
+- 在 `apps/mobile/lib/l10n/translations.dart` 和 `localization.dart` 中补齐中英文提示。在 `apps/mobile/test/` 和 `packages/bridge/test/` 中更新原有强制 Bearer 的断言，补充回归测试。
 
-只删 [packages/bridge/src/store.ts:93](../packages/bridge/src/store.ts#L93) 这一行：
+### 验收清单
 
-```ts
-this.append(s.id, 'system', {message: 'Bridge restarted; prior executor state is unknown. Inspect running Claude processes before resuming explicitly.'});
-```
+- [ ] 新建配置后切换三种协议，都能找到并填写 API 密钥。切换到 OpenAI 官方服务后，请求预览分别为 `https://api.openai.com/v1/chat/completions` 和 `https://api.openai.com/v1/responses`。
+- [ ] 两个 OpenAI 协议均可直接粘贴原始密钥，实际请求只带一个 Bearer 前缀。切回 Anthropic 后原有认证方式仍可用。
+- [ ] 使用模拟中转站分别验证 Bearer 和 `x-api-key`。获取模型、连接测试、图形界面对话和 CLI 对话均按所选方式发送密钥。
+- [ ] 切换协议不覆盖自定义地址，跨服务时不会自动发送旧密钥。旧配置升级后仍能连接，新选择保存并重启后生效。
+- [ ] 错误密钥能显示可读的认证失败原因，界面、日志和复制的错误详情中均无明文密钥。
 
-第 92 行（把会话状态从「正在运行」改成「出错」）和第 94 行（通知界面状态变了）**保留**。删了这两行，被杀掉的会话会一直显示「正在运行」，看起来像卡住了。
+## 图形界面支持 `/` 指令 · 待做
 
-已经存进会话记录里的旧提示不处理，只是以后不再产生新的。
+### 现象与原因
 
-### 要改的文件
+图形界面没有指令菜单。输入 `/help` 等内容后，手机端沿用普通消息发送流程，Bridge 的 `startMessage()` 会先记录用户消息、自动生成标题，再把原文交给 SDK。当前没有按会话读取 SDK 的指令列表，也没有处理 `system.local_command_output`，因此即使 SDK 执行了指令，界面也可能看不到结果。具体哪些指令能执行，需要用项目锁定的 SDK 逐项验证。
 
-| 文件 | 改动 |
-| --- | --- |
-| [packages/bridge/src/store.ts](../packages/bridge/src/store.ts) | 删除第 93 行 |
+### 修改方案
 
-### 验收
+1. **输入和选择。** 在图形界面输入框开头键入 `/`，在键盘上方列出指令、用途和参数示例。继续输入可筛选，点击候选项只补全，按发送才执行。支持手动输入和粘贴整条指令，保留参数中的空格。关闭菜单不清空草稿。
+2. **区分指令和正文。** 只识别首行开头的完整指令名。路径（如 `/workspace/src`）、网址、代码块和正文中的斜杠按普通消息处理。对无法识别的 `/名称` 提示「未找到该指令」，允许明确选择「作为普通消息发送」。参数不合法时保留输入并显示用法，禁止自动转发给模型。
+3. **新会话立即提供常用指令。** `/help` 展示当前可用指令，`/model` 打开已有模型选择器，`/model <模型名>` 复用当前会话的模型切换逻辑，`/rename <标题>` 复用会话重命名。这些操作无需先发一条对话，不调用模型，也不修改其他会话或全局默认值。
+4. **统一清空行为。** `/clear` 经用户确认后由 Bridge 在会话空闲时执行。保留手机会话 ID、标题和可查看的历史，重置底层会话关联及旧导入位置，复用本文第一项的 `context_cleared` 分隔线。下一次图形界面发送或直接切到 CLI 都从空上下文开始。取消或执行失败时保留原上下文。
+5. **按会话补充 SDK 指令。** 从 SDK 初始化事件读取 `slash_commands`，结合 `supportedCommands()` 补齐说明和参数提示，排除 `terminal_slash_commands`。列表按会话和工作目录隔离，更新时替换旧列表，同名时优先使用上述应用内操作。首次获取列表前仍可用内置指令。用真实 SDK 验证 `/compact [压缩要求]` 和已加载技能等，确认能在无终端模式运行后再开放。仅限终端的指令提示「请切换到 CLI 使用」，提供切换入口，不自动执行。
+6. **执行与反馈。** Bridge 增加会话指令列表和执行接口，服务端校验指令、参数、当前模式和忙碌状态。SDK 指令通过现有 SDK 通道提交一次，沿用工具审批、停止和错误处理，不拼接 Shell 命令。指令不触发自动标题。处理 `local_command_output.content`、流式回复和最终结果，时间线展示指令、执行状态和结果，相同输出只展示一次。失败时说明原因，不回退为普通提问。断线后按事件序号恢复显示，不重发指令。
 
-- 在会话运行中（比如开着 CLI）把 App 从最近任务划掉，再打开：不再出现这条提示，会话可以继续发消息、开 CLI。
-- 会话状态不会一直停在「正在运行」。
-- 在 `packages/bridge` 下运行 `pnpm test`，测试通过。
+### 涉及文件
+
+- 手机端 `apps/mobile/lib/` 下的 `ui/workspace_screen.dart`、`workspace_controller.dart`、`bridge_client.dart`、`event_reducer.dart` 和中英文文案文件。
+- Bridge 端 `packages/bridge/src/server.ts`、`executor.ts` 及会话存储模块。同步更新 `docs/protocol.md` 中的接口、事件和旧版 Bridge 兼容行为。
+
+### 验收清单
+
+- [ ] 新会话输入 `/` 即可选指令，输入 `/mo` 能筛选，点击补全不会立即执行。手动输入和菜单选择效果一致。
+- [ ] `/help` 不产生模型请求或改写标题。`/model` 和 `/rename` 与现有界面操作一致，重连后仍生效。
+- [ ] `/clear` 取消后对话正常延续，确认后仅出现一条分隔线。分别验证随后直接切 CLI、继续图形界面对话、重启 Bridge，均不会恢复清空前的上下文。
+- [ ] 在已有对话中实测 `/compact` 及带参数的 SDK 指令，验证结果可见、无重复、执行后能继续对话。终端专用指令、未知指令和旧版 Bridge 均有明确提示。
+- [ ] 覆盖路径、网址、代码块、连续点击发送、运行中、待审批、断线重连及多会话切换，确认普通文本不被误执行，指令不重复、不串会话。补充 Flutter 与 Bridge 自动化测试。

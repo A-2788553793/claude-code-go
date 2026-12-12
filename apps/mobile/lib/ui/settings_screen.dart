@@ -14,6 +14,7 @@ import '../version.dart';
 import '../workspace_controller.dart';
 import 'model_connection.dart';
 import 'runtime_setup_card.dart';
+import 'session_controls.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key, required this.controller});
@@ -31,6 +32,17 @@ class _SettingsScreenState extends State<SettingsScreen>
   late ConnectionProfile loadedProfile;
   bool managedModeEdited = false;
   int profileMenuResets = 0;
+  JsonMap output = {};
+  bool confirmPhone = true, localForward = true;
+  Future<void> refreshOutput() async {
+    try {
+      final data = await c.native.invoke('outputStatus');
+      if (mounted) setState(() => output = data);
+    } catch (_) {
+      return;
+    }
+  }
+
   String permissionMode = 'default';
   late final ModelConnectionDraft draft = ModelConnectionDraft(c.profile);
   bool saving = false,
@@ -45,6 +57,86 @@ class _SettingsScreenState extends State<SettingsScreen>
     _load(c.profile);
   }
 
+  Widget _delivery() => Card(
+    child: Column(
+      children: [
+        ListTile(
+          title: Text(tr(context, 'Deliverables')),
+          subtitle: Text(
+            [
+              'Download/Claude-code-go',
+              tr(context, switch (output['mode']) {
+                'direct' => 'Save directly',
+                'private' =>
+                  'Private storage only. Grant storage access to export.',
+                _ => 'One-way sync to Downloads',
+              }),
+              tr(
+                context,
+                'Restart Linux after permission changes. Without access, reinstalling may create duplicates and files from other apps are hidden.',
+              ),
+            ].join('\n'),
+          ),
+        ),
+        Wrap(
+          children: [
+            if (output['permitted'] != true)
+              TextButton(
+                onPressed: () async {
+                  await c.nativeAction('requestStorage');
+                  await refreshOutput();
+                },
+                child: Text(tr(context, 'Request access')),
+              ),
+            TextButton(
+              onPressed: () => c.nativeAction('openOutput'),
+              child: Text(tr(context, 'Open folder')),
+            ),
+          ],
+        ),
+      ],
+    ),
+  );
+  Future<void> _requests() async {
+    final client = c.client;
+    if (client == null) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      builder: (ctx) => FutureBuilder<List<JsonMap>>(
+        future: client.recentRequests(),
+        builder: (ctx, snapshot) {
+          if (snapshot.hasError) {
+            return Center(child: Text(tr(ctx, 'Request failed')));
+          }
+          final items = snapshot.data;
+          if (items == null) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          return SafeArea(
+            child: ListView(
+              children: [
+                ListTile(
+                  title: Text(
+                    tr(ctx, '{total} requests · {failed} failed', {
+                      'total': items.length,
+                      'failed': items.where((e) => e['code'] != '').length,
+                    }),
+                  ),
+                ),
+                for (final r in items)
+                  ListTile(
+                    textColor: r['code'] == '' ? null : Colors.redAccent,
+                    title: Text("${r['path']} · ${r['status']} ${r['code']}"),
+                    subtitle: Text("${r['time']} · ${r['elapsedMs']} ms"),
+                  ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   void _load(ConnectionProfile p) {
     profileId = p.id;
     loadedProfile = p;
@@ -53,6 +145,9 @@ class _SettingsScreenState extends State<SettingsScreen>
     autoStartRuntime = p.autoStartRuntime;
     advanced = !p.managedRuntime && p.bridgeToken.isNotEmpty;
     permissionMode = p.permissionMode;
+    confirmPhone = p.confirmPhone;
+    localForward = p.localForward;
+    unawaited(refreshOutput());
     draft.load(p);
     final data = {
       ...p.toPublicJson(),
@@ -79,7 +174,10 @@ class _SettingsScreenState extends State<SettingsScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) unawaited(c.refreshNative());
+    if (state == AppLifecycleState.resumed) {
+      unawaited(refreshOutput());
+      unawaited(c.refreshNative());
+    }
   }
 
   String value(String key) => fields[key]!.text.trim();
@@ -112,6 +210,8 @@ class _SettingsScreenState extends State<SettingsScreen>
     cwd: value('cwd'),
     claudeExecutable: value('claudeExecutable'),
     permissionMode: permissionMode,
+    confirmPhone: confirmPhone,
+    localForward: localForward,
     rootfsPath: value('rootfsPath'),
     bridgePath: value('bridgePath'),
     nodePath: value('nodePath'),
@@ -185,7 +285,9 @@ class _SettingsScreenState extends State<SettingsScreen>
     if (c.managedBusy || saving || !form.currentState!.validate()) return false;
     setState(() => saving = true);
     try {
-      if (test && !await testModelConnection(context, c, draft)) return false;
+      if (test && !(await testModelConnection(context, c, draft)).proceed) {
+        return false;
+      }
       await c.saveProfile(_profile());
       if (connect) await c.connect();
       if (mounted) {
@@ -348,6 +450,29 @@ class _SettingsScreenState extends State<SettingsScreen>
                   ),
                 ),
                 ModelConnectionFields(controller: c, draft: draft),
+                ListenableBuilder(
+                  listenable: draft,
+                  builder: (ctx, _) => SwitchListTile(
+                    title: Text(tr(ctx, 'Forward through local adapter')),
+                    value: draft.protocol != 'anthropic' || localForward,
+                    onChanged: draft.protocol != 'anthropic'
+                        ? null
+                        : (v) => setState(() => localForward = v),
+                  ),
+                ),
+                SwitchListTile(
+                  title: Text(tr(context, 'Always confirm phone actions')),
+                  value: confirmPhone,
+                  onChanged: (v) => setState(() => confirmPhone = v),
+                ),
+                if (c.connected)
+                  ListTile(
+                    leading: const Icon(Icons.history),
+                    title: Text(tr(context, 'Recent requests')),
+                    onTap: _requests,
+                  ),
+                if (effectiveManagedRuntime || c.needsLocalSetup) _delivery(),
+
                 _field(
                   'cwd',
                   tr(context, 'Default workspace path'),
@@ -357,23 +482,39 @@ class _SettingsScreenState extends State<SettingsScreen>
                   padding: const EdgeInsets.only(bottom: 14),
                   child: DropdownButtonFormField<String>(
                     isExpanded: true,
-                    key: ValueKey('permission:$profileId:$permissionMode'),
+                    key: ValueKey(
+                      'permission:$profileId:$permissionMode:$profileMenuResets',
+                    ),
                     initialValue: permissionMode,
                     decoration: InputDecoration(
-                      labelText: tr(context, 'Tool permissions'),
+                      labelText: tr(
+                        context,
+                        'Default permissions for new sessions',
+                      ),
                     ),
                     items: [
-                      DropdownMenuItem(
-                        value: 'default',
-                        child: Text(tr(context, 'Ask for permission')),
-                      ),
-                      DropdownMenuItem(
-                        value: 'acceptEdits',
-                        child: Text(tr(context, 'Accept file edits')),
-                      ),
+                      for (final m in modes.entries)
+                        DropdownMenuItem(
+                          value: m.key,
+                          enabled:
+                              m.key != 'auto' ||
+                              (!c.autoUnavailable &&
+                                  supportsAuto(
+                                    draft.protocol,
+                                    draft.baseUrl.text,
+                                  )),
+                          child: Text(tr(context, m.value.$1)),
+                        ),
                     ],
-                    onChanged: (value) =>
-                        setState(() => permissionMode = value!),
+                    onChanged: (value) async {
+                      if (value != null &&
+                          await confirmMode(context, value) &&
+                          mounted) {
+                        setState(() => permissionMode = value);
+                      } else if (mounted) {
+                        setState(() => profileMenuResets++);
+                      }
+                    },
                   ),
                 ),
                 if (advanced) ...[

@@ -41,6 +41,34 @@ class RuntimeConfigTest {
         assertTrue(config.command().contains("/private/runtime/workspace:/workspace"))
         assertFalse(config.command().joinToString().contains(token))
     }
+    @Test fun outputMountPreservesWorkspace() {
+        val config = RuntimeConfig("/root", "/bridge", token, 8765, "/node", "/proot", "/home",
+            workspace="/private/workspace",output="/private/output")
+        assertTrue(config.command().containsAll(listOf("/private/workspace:/workspace","/private/output:/output")))
+    }
+    @Test fun updatesOnlyManagedInstructions() {
+        val store = ManagedRuntimeStore(temp.newFolder("store"))
+        val rules = java.io.File(store.home,"claude/CLAUDE.md")
+        rules.parentFile.mkdirs()
+        rules.writeText("custom instructions")
+        store.seedRules()
+        rules.appendText("after")
+        val expected = rules.readText()
+        store.seedRules()
+        assertEquals(expected,rules.readText())
+        assertTrue(expected.startsWith("custom instructions") && expected.contains("/output") && expected.endsWith("after"))
+    }
+    @Test fun resolvesFilesInsideDeliveryRootsOnly() {
+        val workspace = temp.newFolder("workspace")
+        val output = temp.newFolder("output")
+        val file = temp.newFile("workspace/index.html")
+        assertEquals(file,resolveDelivery("/workspace/index.html",workspace,output))
+        assertNull(resolveDelivery("/output/../workspace/index.html",workspace,output))
+        assertNull(resolveDelivery("/etc/passwd",workspace,output))
+        val link = java.io.File(output,"link")
+        java.nio.file.Files.createSymbolicLink(link.toPath(),temp.newFile("outside").toPath())
+        assertNull(resolveDelivery("/output/link",workspace,output))
+    }
     @Test fun guestTraversalIsRejected() {
         val root = temp.newFolder("rootfs")
         val proot = temp.newFile("proot").apply { setExecutable(true) }

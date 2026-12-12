@@ -13,9 +13,12 @@ import type {SdkQuery, PtyProcess, PtySpawnOptions} from '../src/adapters.js';
 
 const token = 'test-bridge-token-0000000000';
 const headers = {authorization: 'Bearer ' + token};
-const profile = {baseUrl: 'https://relay.example.test', authType: 'api-key' as const, model: 'fixture-model', credential: 'super-secret-credential', permissionMode: 'default' as const};
+const profile = {localForward:false, baseUrl: 'https://relay.example.test', authType: 'api-key' as const, model: 'fixture-model', credential: 'super-secret-credential', permissionMode: 'default' as const};
 class MockQuery implements SdkQuery {
   private values: unknown[] = []; private wake?: () => void; private ended = false;
+  modes: string[] = []; models: string[] = [];
+  async setModel(model:string){this.models.push(model);}
+  async setPermissionMode(mode:string){this.modes.push(mode);}
   interrupts = 0; closes = 0; ignoreClose = false;
   push(value: unknown) {this.values.push(value); this.wake?.();}
   end() {this.ended = true; this.wake?.();}
@@ -44,7 +47,7 @@ async function fixture(t: TestContext, extra: Partial<BridgeOptions> = {}) {
     ptyFactory: (file, args, options) => {const pty = new MockPty(); spawns.push({file, args, options, pty}); return pty;}, ...extra});
   await bridge.app.ready();
   t.after(async () => {await bridge.app.close(); assert.ok(dir.startsWith(resolve('.test-state-'))); await rm(dir, {recursive: true, force: true});});
-  const request = (method: 'GET'|'POST'|'PUT', url: string, payload?: object) => bridge.app.inject({method, url, headers, ...(payload ? {payload} : {})});
+  const request = (method: 'GET'|'POST'|'PUT'|'PATCH', url: string, payload?: object) => bridge.app.inject({method, url, headers, ...(payload ? {payload} : {})});
   const create = async (mode: 'desktop'|'cli' = 'desktop') => {const response = await request('POST', '/v1/sessions', {cwd, mode}); assert.equal(response.statusCode, 201, response.body); return response.json().id as string;};
   const configured = await request('PUT', '/v1/config', profile);
   assert.equal(configured.statusCode, 200, configured.body);
@@ -58,7 +61,7 @@ test('HTTP authentication, origin enforcement and strict validation', async t =>
   assert.equal((await f.app.inject({url: '/v1/health', headers: {...headers, origin: 'https://evil.test'}})).statusCode, 403);
   assert.equal((await f.app.inject({url: '/v1/health', headers: {...headers, origin: 'http://localhost:3000'}})).statusCode, 200);
   assert.equal((await f.request('POST', '/v1/sessions', {cwd: f.cwd, mode: 'bypass'})).statusCode, 400);
-  assert.equal((await f.request('PUT', '/v1/config', {...profile, permissionMode: 'bypassPermissions'})).statusCode, 400);
+  assert.equal((await f.request('PUT', '/v1/config', {...profile, permissionMode: 'dontAsk'})).statusCode, 400);
   assert.equal((await f.request('PUT', '/v1/config', {...profile, baseUrl: 'https://user:password@relay.test'})).statusCode, 400);
   assert.equal((await f.request('GET', '/v1/sessions/not-a-uuid')).statusCode, 400);
   assert.equal((await f.request('GET', '/v1/sessions/' + randomUUID())).statusCode, 404);
@@ -238,10 +241,10 @@ test('WebSocket auth, replay, live sequence and PTY reconnect without duplicate 
   const first = await f.app.injectWS(terminal, {headers}); await until(() => f.spawns.length === 1); await tick();
   first.send(JSON.stringify({type: 'input', data: 'pwd\r'})); await until(() => f.spawns[0].pty.inputs.length === 1);
   first.send(JSON.stringify({type: 'resize', cols: 100, rows: 30})); await until(() => f.spawns[0].pty.sizes.length === 1);
-  f.spawns[0].pty.output('terminal fixture'); first.close(); await tick();
+  f.spawns[0].pty.output('\x1b[?1049hterminal fixture'); await new Promise(r => setTimeout(r,40)); first.close(); await tick();
   const output: {type: string; data?: string}[] = [];
   const second = await f.app.injectWS(terminal, {headers}, {onInit: ws => ws.on('message', raw => output.push(JSON.parse(raw.toString())))});
-  await until(() => output.some(e => e.data === 'terminal fixture'));
+  await until(() => output.some(e => e.data === '\x1b[?1049hterminal fixture'));
   assert.equal(f.spawns.length, 1); assert.deepEqual(f.spawns[0].pty.inputs, ['pwd\r']);
   await f.executor.interrupt(cli); second.close();
 });
@@ -278,4 +281,139 @@ test('stop timeout preserves lease and mode until executor actually confirms com
   await assert.rejects(f.executor.startMessage(id, 'overlap'), /executor/);
   f.queries[0].query.end(); await until(() => f.store.get(id).status === 'idle');
   await f.executor.switchMode(id, 'cli'); assert.equal(f.store.get(id).mode, 'cli');
+});
+
+test('SDK status, thinking correction and redaction survive replay without system noise', async t => {
+  const f=await fixture(t), id=await f.create();
+  await f.executor.startMessage(id,'show progress');
+  const {query,options}=f.queries[0]!;
+  options.stderr?.('diagnostic ' + profile.credential);
+  query.push({type:'system',subtype:'init'});
+  query.push({type:'system',subtype:'status',status:'compacting'});
+  for (const event of [
+    {type:'content_block_start',content_block:{type:'thinking'}},
+    {type:'content_block_delta',delta:{type:'thinking_delta',thinking:'draft'}},
+    {type:'content_block_stop'}
+  ]) query.push({type:'stream_event',event});
+  query.push({type:'assistant',message:{content:[{type:'thinking',thinking:'final'},{type:'redacted_thinking',data:'hidden bytes'}]}});
+  query.push({type:'result',is_error:true,result:'API Error: 401'});
+  query.end();
+  await until(()=>f.store.get(id).status==='error');
+  const events=f.store.replay(id).events;
+  assert.ok(!events.some(e=>e.type==='system'));
+  assert.equal(events.find(e=>e.type==='activity')?.payload.status,'compacting');
+  assert.equal(events.filter(e=>e.type==='thinking_start').length,2);
+  assert.equal(events.find(e=>e.payload.text==='final')?.payload.key,events.find(e=>e.payload.text==='draft')?.payload.key);
+  assert.ok(!JSON.stringify(events).includes('hidden bytes'));
+  assert.ok(!JSON.stringify(events).includes(profile.credential));
+  assert.match(JSON.stringify(events),/HTTP_401/);
+});
+
+test('session overrides, live edits, plan approval and protected phone actions',async t=>{
+  const f=await fixture(t), id=await f.create(), other=await f.create();
+  const path='/v1/sessions/'+id;
+  const patch=async(body:object)=>assert.equal((await f.request('PATCH',path,body)).statusCode,200);
+  await patch({model:'new',permissionMode:'plan'});
+  assert.equal(f.store.get(other).model,profile.model);
+  await f.executor.startMessage(id,'start');
+  const {options,query}=f.queries[0]!;
+  assert.equal(options.env?.ANTHROPIC_DEFAULT_OPUS_MODEL,'new');
+  const ask=(name:string)=>options.canUseTool!(name,{}, {signal:new AbortController().signal,requestId:randomUUID(),toolUseID:name});
+  const requestId=()=>f.store.replay(id).events.filter(e=>e.type==='approval_request').at(-1)!.payload.requestId as string;
+  const plan=ask('ExitPlanMode');
+  await f.executor.answer(id,requestId(),true,undefined,'default');
+  assert.equal((await plan)?.behavior,'allow');
+  assert.equal(query.modes.at(-1),'default');
+  const pending=ask('Edit');
+  await patch({permissionMode:'acceptEdits',model:'next'});
+  assert.equal((await pending)?.behavior,'allow');
+  assert.equal(query.models.at(-1),'next');
+  assert.equal(f.store.get(id).previousModel,'new');
+  await patch({permissionMode:'bypassPermissions'});
+  assert.equal(query.modes.at(-1),'default');
+  assert.equal((await ask('Bash'))?.behavior,'allow');
+  const phone=ask('mcp__phone__tap');
+  f.executor.approve(id,requestId(),false);
+  assert.equal((await phone)?.behavior,'deny');
+  query.end();
+});
+
+test('CLI answers split DA, drops duplicate replies and ignores shutdown prose',async t=>{
+  const f=await fixture(t), id=await f.create('cli'), handle=await f.executor.terminal(id);
+  const pty=f.spawns[0]!.pty;
+  pty.output('startup\x1b[');pty.output('0c');
+  handle.write('\x1b[?1;2c');
+  assert.deepEqual(pty.inputs,['\x1b[?1;2c']);
+  pty.output('\x1b[?10');pty.output('49hscreen');
+  assert.equal(f.executor.terminalState(id).ready,true);
+  const switching=f.executor.switchMode(id,'desktop');
+  assert.equal(pty.inputs.at(-1),'\x03');
+  pty.output('Resume this session');pty.exit(0);
+  await switching;
+  assert.deepEqual(pty.kills,[]);
+  const output=f.store.replay(id).events.filter(e=>e.type==='terminal_output');
+  assert.deepEqual(output.map(e=>e.payload.data),['\x1b[?1049hscreen']);
+});
+
+test('classic terminal fallback and stuck process escalation',async t=>{
+  const f=await fixture(t), id=await f.create('cli');
+  await f.executor.terminal(id);
+  const pty=f.spawns[0]!.pty;
+  await new Promise(r=>setTimeout(r,5050));
+  assert.equal(f.executor.terminalState(id).ready,true);
+  pty.kill=signal=>{pty.kills.push(signal!);if(signal==='SIGKILL')pty.exit(0);};
+  await f.executor.switchMode(id,'desktop');
+  assert.deepEqual(pty.kills,['SIGTERM','SIGKILL']);
+});
+
+test('legacy sessions inherit profile defaults once and retain independent overrides',async t=>{
+  const f=await fixture(t);
+  const id=await f.create();
+  const dir=join(f.dir,'state');
+  await f.app.close();
+  const index=join(dir,'sessions.json');
+  const sessions=JSON.parse(await readFile(index,'utf8'));
+  delete sessions[0].permissionMode;
+  delete sessions[0].model;
+  await writeFile(index,JSON.stringify(sessions));
+  const restored=await createBridge({token,stateDir:dir});
+  try{
+    assert.equal(restored.store.get(id).model,profile.model);
+    assert.equal(restored.store.get(id).permissionMode,'default');
+    restored.config.update({...profile,model:'future',permissionMode:'plan'});
+    assert.equal(restored.store.create(f.cwd,'desktop').model,'future');
+    assert.equal(restored.store.get(id).model,profile.model);
+  }finally{await restored.app.close();}
+});
+
+test('reconnect replay starts after latest terminal_start and excludes previous exit',async t=>{
+  const f=await fixture(t),id=await f.create('cli');
+  await f.executor.terminal(id);
+  f.spawns[0]!.pty.output('\x1b[?1049hold');
+  f.spawns[0]!.pty.exit(0);
+  await f.executor.terminal(id);
+  f.spawns[1]!.pty.output('\x1b[?1049hnew');
+  const frames:string[]=[];
+  const socket=await f.app.injectWS('/v1/sessions/'+id+'/terminal',{headers},{onInit:ws=>ws.on('message',raw=>frames.push(raw.toString()))});
+  await until(()=>frames.some(value=>value.includes('ready')));
+  assert.ok(frames.some(value=>value.includes('new')));
+  assert.ok(!frames.some(value=>value.includes('old')));
+  socket.close();
+});
+
+test('assembled thinking arriving before content_block_stop corrects the active block',async t=>{
+  const f=await fixture(t),id=await f.create();
+  await f.executor.startMessage(id,'hi');
+  const {query}=f.queries[0]!;
+  query.push({type:'stream_event',event:{type:'content_block_start',index:0,content_block:{type:'thinking'}}});
+  query.push({type:'stream_event',event:{type:'content_block_delta',index:0,delta:{type:'thinking_delta',thinking:'draft'}}});
+  query.push({type:'assistant',message:{content:[{type:'thinking',thinking:'final'}]}});
+  query.push({type:'stream_event',event:{type:'content_block_stop',index:0}});
+  query.end();
+  await until(()=>f.store.get(id).status==='idle');
+  const thoughts=f.store.replay(id).events.filter(e=>e.type.startsWith('thinking_'));
+  assert.deepEqual(thoughts.map(e=>e.type),['thinking_start','thinking_delta','thinking_end']);
+  assert.equal(new Set(thoughts.map(e=>e.payload.key)).size,1);
+  assert.equal(thoughts.at(-1)?.payload.text,'final');
+  assert.equal(f.redactor.text('task-id'),'task-id');
 });

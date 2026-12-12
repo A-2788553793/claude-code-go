@@ -7,6 +7,60 @@ BridgeEvent event(int seq, String type, [JsonMap payload = const {}]) =>
 
 void main() {
   test(
+    'legacy noise, activity, streamed thoughts and files survive replay',
+    () {
+      final state = SessionTimeline('s1');
+      state.apply(event(1, 'system', {'message': 'init'}));
+      state.apply(event(2, 'system', {'message': 'status'}));
+      state.apply(event(3, 'system', {'message': 'Replay gap'}));
+      state.apply(event(4, 'user_message', {'text': 'create'}));
+      state.apply(event(5, 'activity', {'status': 'compacting'}));
+      expect(state.activity, 'compacting');
+      state.apply(event(6, 'thinking_start', {'key': 'a'}));
+      state.apply(event(7, 'thinking_delta', {'key': 'a', 'text': 'draft'}));
+      state.apply(event(8, 'thinking_end', {'key': 'a', 'text': 'final'}));
+      state.apply(event(9, 'thinking_start', {'key': 'hidden'}));
+      state.apply(event(10, 'thinking_end', {'key': 'hidden'}));
+      state.apply(
+        event(11, 'upstream_error', {'code': 'HTTP_529', 'attempt': 1}),
+      );
+      state.apply(event(12, 'result', {'text': 'done'}));
+      state.apply(
+        event(13, 'generated_files', {
+          'paths': [
+            '/workspace/a',
+            '/output/b',
+            '/workspace/.git/index',
+            '/workspace/node_modules/m',
+            '/output/b',
+          ],
+        }),
+      );
+      expect(state.entries.map((e) => e.text), [
+        'Replay gap',
+        'create',
+        'final',
+        'done',
+        '',
+      ]);
+      expect(state.entries.last.input['paths'], ['/output/b', '/workspace/a']);
+      expect(state.failure, isNull);
+      expect(state.started, isNull);
+    },
+  );
+  test('only the last failure is displayed and the prompt is retained', () {
+    final state = SessionTimeline('s1');
+    state.apply(event(1, 'user_message', {'text': 'prompt'}));
+    state.apply(event(2, 'upstream_error', {'code': 'HTTP_429', 'attempt': 1}));
+    state.apply(event(3, 'upstream_error', {'code': 'HTTP_529', 'attempt': 2}));
+    state.apply(event(4, 'result', {'isError': true, 'text': 'error text'}));
+    expect(state.entries.length, 2);
+    expect(state.entries.last.kind, EntryKind.failure);
+    expect(state.entries.last.input['code'], 'HTTP_529');
+    expect(state.entries.last.text, 'prompt');
+  });
+
+  test(
     'stream fragments merge, full messages replace, result does not repeat',
     () {
       final state = SessionTimeline('s1');

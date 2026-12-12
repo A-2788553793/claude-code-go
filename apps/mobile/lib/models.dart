@@ -63,6 +63,9 @@ class GoSession {
     required this.cwd,
     required this.mode,
     required this.status,
+    this.model,
+    this.previousModel,
+    this.permissionMode,
     this.claudeSessionId,
     this.autoTitle = false,
     this.createdAt = '',
@@ -74,6 +77,9 @@ class GoSession {
     cwd: json['cwd'] as String? ?? '',
     mode: json['mode'] == 'cli' ? SessionMode.cli : SessionMode.desktop,
     status: json['status'] as String? ?? 'idle',
+    model: json['model'] as String?,
+    previousModel: json['previousModel'] as String?,
+    permissionMode: json['permissionMode'] as String?,
     claudeSessionId: json['claudeSessionId'] as String?,
     autoTitle: json['autoTitle'] == true,
     createdAt: json['createdAt'] as String? ?? '',
@@ -81,7 +87,7 @@ class GoSession {
   );
   final String id, title, cwd, status, createdAt, updatedAt;
   final SessionMode mode;
-  final String? claudeSessionId;
+  final String? model, previousModel, permissionMode, claudeSessionId;
   final bool autoTitle;
 
   /// False when the title is blank or a legacy hard-coded placeholder.
@@ -102,6 +108,9 @@ class GoSession {
     cwd: cwd,
     mode: mode,
     status: value,
+    model: model,
+    previousModel: previousModel,
+    permissionMode: permissionMode,
     claudeSessionId: claudeSessionId,
     autoTitle: autoTitle,
     createdAt: createdAt,
@@ -129,7 +138,16 @@ class BridgeEvent {
   final JsonMap payload;
 }
 
-enum EntryKind { user, assistant, tool, approval, notice }
+enum EntryKind {
+  user,
+  assistant,
+  tool,
+  approval,
+  notice,
+  thinking,
+  files,
+  failure,
+}
 
 class ChatEntry {
   const ChatEntry({
@@ -186,6 +204,8 @@ class ConnectionProfile {
     this.cwd = '/workspace',
     this.claudeExecutable = '',
     this.permissionMode = 'default',
+    this.localForward = true,
+    this.confirmPhone = true,
     this.rootfsPath = '',
     this.bridgePath = '',
     this.nodePath = '',
@@ -216,7 +236,7 @@ class ConnectionProfile {
 
   /// Models the user picked from the provider list; offered as suggestions.
   final List<String> models;
-  final bool managedRuntime, autoStartRuntime;
+  final bool localForward, confirmPhone, managedRuntime, autoStartRuntime;
 
   /// Interface preselected for new sessions (chosen during onboarding).
   final SessionMode defaultMode;
@@ -249,6 +269,8 @@ class ConnectionProfile {
     ],
     cwd: json['cwd'] as String? ?? '/workspace',
     claudeExecutable: json['claudeExecutable'] as String? ?? '',
+    localForward: json['localForward'] != false,
+    confirmPhone: json['confirmPhone'] != false,
     permissionMode: json['permissionMode'] as String? ?? 'default',
     rootfsPath: json['rootfsPath'] as String? ?? '',
     bridgePath: json['bridgePath'] as String? ?? '',
@@ -275,6 +297,8 @@ class ConnectionProfile {
     'models': models,
     'cwd': cwd,
     'claudeExecutable': claudeExecutable,
+    'localForward': localForward,
+    'confirmPhone': confirmPhone,
     'permissionMode': permissionMode,
     'rootfsPath': rootfsPath,
     'bridgePath': bridgePath,
@@ -325,6 +349,8 @@ class ConnectionProfile {
     'credential': credential.trim(),
     'model': model,
     if (smallModel.trim().isNotEmpty) 'smallModel': smallModel.trim(),
+    'localForward': localForward,
+    'confirmPhone': confirmPhone,
     'permissionMode': permissionMode,
     if (claudeExecutable.isNotEmpty) 'claudeExecutable': claudeExecutable,
   };

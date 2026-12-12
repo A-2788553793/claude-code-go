@@ -22,6 +22,7 @@ object NativeHub {
         private set
     lateinit var installer: RuntimeInstaller
         private set
+    val output by lazy { OutputSync(app,installer.store) }
     fun initialize(context: Context) {
         if (::app.isInitialized) return
         app = context.applicationContext

@@ -5,6 +5,10 @@ import 'package:flutter_markdown/flutter_markdown.dart';
 
 import '../localization.dart';
 import '../models.dart';
+import '../workspace_controller.dart';
+import 'package:flutter/services.dart';
+import 'file_explorer.dart';
+import 'failure_card.dart';
 import '../theme.dart';
 
 // Only local fallback labels are translated; actual tool identifiers stay verbatim.
@@ -18,14 +22,49 @@ class MessageCard extends StatelessWidget {
   const MessageCard({
     super.key,
     required this.entry,
+    this.controller,
+    this.settings,
     required this.onApproval,
     required this.enabled,
   });
+  final WorkspaceController? controller;
+  final VoidCallback? settings;
   final ChatEntry entry;
   final ApprovalCallback onApproval;
   final bool enabled;
   @override
   Widget build(BuildContext context) => switch (entry.kind) {
+    EntryKind.thinking => ExpansionTile(
+      key: ValueKey(entry.state),
+      tilePadding: EdgeInsets.zero,
+      title: entry.state == 'running'
+          ? ActivityLine(
+              label: tr(context, 'Thinking…'),
+              start: DateTime.tryParse(entry.input['start'].toString()),
+            )
+          : Text(
+              tr(context, 'Thought for {n}s', {'n': entry.result}),
+              style: const TextStyle(color: GoColors.muted, fontSize: 13),
+            ),
+      children: [
+        SelectableText(
+          entry.text,
+          style: const TextStyle(color: GoColors.muted, fontSize: 13),
+        ),
+      ],
+    ),
+    EntryKind.files => FileContent(entry: entry, controller: controller),
+    EntryKind.failure => FailureCard(
+      info: entry.input,
+      controller: controller,
+      settings: settings,
+      prompt: entry.text,
+    ),
+    EntryKind.approval when entry.name == 'ExitPlanMode' => PlanCard(
+      entry: entry,
+      onApproval: onApproval,
+      enabled: enabled,
+    ),
     EntryKind.tool => ToolCard(entry: entry),
     EntryKind.approval => PermissionCard(
       entry: entry,
@@ -105,32 +144,37 @@ class MessageCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 12),
-          MarkdownBody(
-            data: entry.text,
-            selectable: true,
-            softLineBreak: true,
-            styleSheet: MarkdownStyleSheet.fromTheme(Theme.of(context))
-                .copyWith(
-                  p: const TextStyle(
-                    fontSize: 15,
-                    height: 1.65,
-                    color: GoColors.text,
-                  ),
-                  code: const TextStyle(
-                    fontFamily: 'monospace',
-                    fontSize: 13,
-                    color: GoColors.amber,
-                  ),
-                  codeblockDecoration: BoxDecoration(
-                    color: GoColors.panel,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  blockquoteDecoration: const BoxDecoration(
-                    border: Border(
-                      left: BorderSide(color: GoColors.amber, width: 2),
+          FileContent(
+            entry: entry,
+            controller: controller,
+            markdown: (data, tap) => MarkdownBody(
+              data: data,
+              onTapLink: tap,
+              selectable: true,
+              softLineBreak: true,
+              styleSheet: MarkdownStyleSheet.fromTheme(Theme.of(context))
+                  .copyWith(
+                    p: const TextStyle(
+                      fontSize: 15,
+                      height: 1.65,
+                      color: GoColors.text,
+                    ),
+                    code: const TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 13,
+                      color: GoColors.amber,
+                    ),
+                    codeblockDecoration: BoxDecoration(
+                      color: GoColors.panel,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    blockquoteDecoration: const BoxDecoration(
+                      border: Border(
+                        left: BorderSide(color: GoColors.amber, width: 2),
+                      ),
                     ),
                   ),
-                ),
+            ),
           ),
           if (user &&
               entry.state != 'sent' &&
@@ -503,5 +547,284 @@ class _PermissionCardState extends State<PermissionCard> {
     } finally {
       if (mounted) setState(() => submitting = false);
     }
+  }
+}
+
+class ActivityLine extends StatelessWidget {
+  const ActivityLine({super.key, required this.label, this.start});
+  final String label;
+  final DateTime? start;
+  @override
+  Widget build(BuildContext context) => StreamBuilder<int>(
+    stream: Stream.periodic(const Duration(seconds: 1), (i) => i),
+    builder: (context, _) {
+      final seconds = DateTime.now()
+          .difference(start ?? DateTime.now())
+          .inSeconds
+          .clamp(0, 999999);
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        child: Row(
+          children: [
+            const SizedBox.square(
+              dimension: 14,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                label,
+                style: const TextStyle(fontSize: 13, color: GoColors.muted),
+              ),
+            ),
+            Text(
+              '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}',
+              style: const TextStyle(color: GoColors.muted),
+            ),
+          ],
+        ),
+      );
+    },
+  );
+}
+
+class PlanCard extends StatefulWidget {
+  const PlanCard({
+    super.key,
+    required this.entry,
+    required this.onApproval,
+    required this.enabled,
+  });
+  final ChatEntry entry;
+  final ApprovalCallback onApproval;
+  final bool enabled;
+  @override
+  State<PlanCard> createState() => _PlanCardState();
+}
+
+class _PlanCardState extends State<PlanCard> {
+  String feedback = '';
+  @override
+  Widget build(BuildContext context) => Card(
+    child: Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            tr(context, 'Approve plan'),
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          MarkdownBody(
+            data:
+                widget.entry.input['plan']?.toString() ??
+                prettyJson(widget.entry.input),
+          ),
+          if (widget.entry.state == 'pending') ...[
+            TextField(
+              onChanged: (s) => feedback = s,
+              decoration: InputDecoration(
+                hintText: tr(context, 'Feedback for Claude'),
+              ),
+            ),
+            for (final option in {
+              'acceptEdits': 'Approve and accept edits',
+              'default': 'Approve and ask each time',
+              'deny': 'Keep refining the plan',
+            }.entries)
+              TextButton(
+                onPressed: widget.enabled
+                    ? () => widget.onApproval(option.key != 'deny', {
+                        '_plan': true,
+                        if (option.key != 'deny')
+                          'mode': option.key
+                        else
+                          'feedback': feedback,
+                      })
+                    : null,
+                child: Text(tr(context, option.value)),
+              ),
+          ] else
+            Text(
+              tr(
+                context,
+                widget.entry.state == 'allowed' ? 'Approved' : 'Closed',
+              ),
+            ),
+        ],
+      ),
+    ),
+  );
+}
+
+class FileContent extends StatefulWidget {
+  const FileContent({
+    super.key,
+    required this.entry,
+    required this.controller,
+    this.markdown,
+  });
+  final ChatEntry entry;
+  final WorkspaceController? controller;
+  final Widget Function(String, void Function(String, String?, String?))?
+  markdown;
+  @override
+  State<FileContent> createState() => _FileContentState();
+}
+
+class _FileContentState extends State<FileContent> with WidgetsBindingObserver {
+  static final paths = RegExp(
+    r'\[([^\]]*)\]\((/(?:workspace|output)/[^)]+)\)|\x60?(/(?:workspace|output)/[^\s\x60<>()\[\]，。；！？、]+)\x60?',
+  );
+  JsonMap exists = {};
+  int generation = 0;
+  WorkspaceController? get c => widget.controller;
+  bool get local => c?.profile.managedRuntime == true;
+  List<String> get files =>
+      (widget.entry.input['paths'] as List? ?? []).whereType<String>().toList();
+  String path(Match m) {
+    final raw = m[2] ?? m[3]!.replaceFirst(RegExp(r'[.,;:!?]+$'), '');
+    try {
+      return Uri.decodeFull(raw);
+    } on FormatException {
+      return raw;
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    check();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) check();
+  }
+
+  @override
+  void didUpdateWidget(FileContent oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.entry != widget.entry) check();
+  }
+
+  Future<void> check() async {
+    final g = ++generation;
+    if (!local || widget.entry.state == 'streaming') return;
+    try {
+      final all = {...files, ...paths.allMatches(widget.entry.text).map(path)};
+      if (all.isEmpty) return;
+      final stat = await c!.native.invoke('statFiles', {'paths': all.toList()});
+      if (mounted && generation == g) setState(() => exists = stat);
+    } catch (_) {
+      return;
+    }
+  }
+
+  void tap(String text, String? href, String? title) {
+    if (href == null) return;
+    if (['http', 'https'].contains(Uri.tryParse(href)?.scheme)) {
+      c?.nativeAction('openUrl', {'path': href});
+    } else if (local) {
+      final uri = Uri.tryParse(href);
+      if (uri == null || uri.hasScheme || uri.hasAuthority) return;
+      final decoded = exists[href] == true
+          ? href
+          : '/${uri.pathSegments.join('/')}';
+      if (exists[decoded] == true) {
+        c?.nativeAction('openFile', {'path': decoded});
+      }
+    }
+  }
+
+  void menu(String file) => showModalBottomSheet<void>(
+    context: context,
+    builder: (ctx) => SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final key in ['Share', 'Copy path', 'Show in file explorer'])
+            ListTile(
+              title: Text(tr(ctx, key)),
+              onTap: () {
+                Navigator.pop(ctx);
+                if (key == 'Share') {
+                  c?.nativeAction('shareFile', {'path': file});
+                } else if (key == 'Copy path') {
+                  Clipboard.setData(ClipboardData(text: file));
+                } else if (c?.client != null && c?.session != null) {
+                  final session = c!.session!;
+                  final output = file.startsWith('/output/');
+                  final root = output ? '/output' : session.cwd;
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute<void>(
+                      builder: (_) => FileExplorer(
+                        client: c!.client!,
+                        session: session,
+                        controller: c,
+                        output: output,
+                        initialPath: file.startsWith('$root/')
+                            ? file
+                                  .substring(root.length + 1)
+                                  .replaceFirst(RegExp(r'/?[^/]+$'), '')
+                            : '',
+                      ),
+                    ),
+                  );
+                }
+              },
+            ),
+        ],
+      ),
+    ),
+  );
+  @override
+  Widget build(BuildContext context) {
+    if (widget.markdown != null) {
+      final data = widget.entry.text.replaceAllMapped(paths, (m) {
+        final file = path(m);
+        if (exists[file] != true) return m[1] ?? m[0]!;
+        final suffix = m[3] == null
+            ? ''
+            : RegExp(r'[.,;:!?]+$').firstMatch(m[3]!)?[0] ?? '';
+        return '[${m[1] ?? file}](${Uri(path: file)})$suffix';
+      });
+      return widget.markdown!(data, tap);
+    }
+    return Card(
+      child: Column(
+        children: [
+          ListTile(
+            title: Text(tr(context, 'Generated files')),
+            subtitle: local
+                ? null
+                : Text(tr(context, 'Files are on the computer')),
+          ),
+          for (final file in files)
+            ListTile(
+              enabled: local && exists[file] == true,
+              leading: const Icon(Icons.insert_drive_file_outlined),
+              title: Text(file.split(RegExp(r'[/\\]')).last),
+              subtitle: local
+                  ? Text(
+                      exists[file] == false
+                          ? tr(context, 'File no longer exists')
+                          : file,
+                    )
+                  : null,
+              onTap: () => tap('', file, null),
+              onLongPress: () => menu(file),
+            ),
+        ],
+      ),
+    );
   }
 }

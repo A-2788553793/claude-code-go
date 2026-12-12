@@ -6,16 +6,16 @@ Independent implementation. Bridge listens on 127.0.0.1:8765 by default. All /v1
 - GET /v1/challenge?nonce=<16-128 hex> (unauthenticated) -> {proof:hex}. proof = HMAC-SHA256(key=BRIDGE_TOKEN, "claude-code-go-health:"+nonce). Health checks verify it before sending the token.
 - GET /v1/health -> {ok:true,version:string,capabilities:{desktop:boolean,cli:boolean,phone:boolean,protocols:string[]}}. phone is true only when PHONE_RPC_URL/TOKEN are set and phone-mcp exists; otherwise the phone MCP server is not registered.
 - GET /v1/config -> public profile (no apiKey/authToken).
-- PUT /v1/config <- {baseUrl:string,protocol?:"anthropic"|"openai-chat"|"openai-responses",authType:"api-key"|"bearer",credential:string,model:string,smallModel?:string,claudeExecutable?:string,permissionMode?:"default"|"acceptEdits"}; process-local credential (trimmed), public settings persisted. No bypass-permissions mode. baseUrl is stored without trailing "/" or "/v1". OpenAI protocols force authType bearer and run the CLI through a loopback protocol adapter (random port, random token). smallModel (empty = main model) feeds ANTHROPIC_SMALL_FAST_MODEL/ANTHROPIC_DEFAULT_HAIKU_MODEL; on non-official endpoints the Sonnet/Opus aliases follow model.
+- PUT /v1/config <- {baseUrl:string,protocol?:"anthropic"|"openai-chat"|"openai-responses",authType:"api-key"|"bearer",credential:string,model:string,smallModel?:string,claudeExecutable?:string,permissionMode?:PermissionMode,localForward?:boolean,confirmPhone?:boolean}; process-local credential (trimmed), public settings persisted. Both flags default to true. Anthropic uses a loopback relay unless localForward is false. OpenAI formats always require translation. baseUrl is stored without trailing "/" or "/v1". OpenAI protocols force authType bearer and run the CLI through a loopback protocol adapter (random port, random token). smallModel (empty = main model) feeds ANTHROPIC_SMALL_FAST_MODEL/ANTHROPIC_DEFAULT_HAIKU_MODEL; on non-official endpoints the Sonnet/Opus aliases follow model.
 - GET /v1/sessions -> {sessions:Session[]}
 - POST /v1/sessions <- {title?:string,cwd:string,mode:"desktop"|"cli"} -> Session. Without a title, title is "" and autoTitle:true until the first user message sets it.
-- PATCH /v1/sessions/:id <- {title:string} -> Session
+- PATCH /v1/sessions/:id <- {title?:string,model?:string,permissionMode?:PermissionMode} -> Session
 - DELETE /v1/sessions/:id -> {ok:true}. Stops any executor first, then removes the session and its events.
 - GET /v1/sessions/:id -> Session
 - POST /v1/sessions/:id/messages <- {text:string} -> {accepted:true}. Launch SDK; reject active lease.
 - POST /v1/sessions/:id/interrupt -> {ok:true}. Wait for process/query release.
 - POST /v1/sessions/:id/mode <- {mode:"desktop"|"cli"} -> Session. Stop current executor before transfer; preserve claudeSessionId. No simultaneous execution.
-- POST /v1/sessions/:id/approvals <- {requestId:string,allow:boolean,updatedInput?:object} -> {ok:true}. Unknown request is error.
+- POST /v1/sessions/:id/approvals <- {requestId:string,allow:boolean,updatedInput?:object,mode?:"default"|"acceptEdits",feedback?:string} -> {ok:true}. Unknown request is error.
 - GET /v1/sessions/:id/events?after=0 -> {events:Event[],latestSeq:number,truncated?:boolean}
 - GET /v1/files?sessionId=UUID&path=relative -> {entries?:{name:string,path:string,isDirectory:boolean}[],content?:string,path:string}; workspace-scoped read only.
 
@@ -24,7 +24,7 @@ Event: {seq:number,sessionId:string,type:string,payload:object,ts:string}. Types
 
 ## WebSockets
 GET /v1/events?sessionId=UUID&after=0 sends Event JSON, including replay. Client must de-duplicate seq and ignore events for obsolete connections. Gap indicated by an ephemeral (not persisted) system event {truncated:true} or reload via HTTP.
-GET /v1/sessions/:id/terminal creates/reuses node-pty lease in CLI mode. Client messages {type:"input",data:string} or {type:"resize",cols:int,rows:int}. Server sends {type:"output",data:string} / {type:"exit",exitCode:number}. Process is not duplicated by reconnect; concurrent attaches during startup share one start. Output buffer replay is allowed, never input replay. Output is coalesced (~16 ms) into terminal_output events. A CLI with no attached terminal stops after 10 min idle; at most 3 CLIs run at once (longest-idle detached one is stopped first, else CLI_LIMIT). Event and index writes are batched (~200 ms).
+GET /v1/sessions/:id/terminal creates/reuses node-pty lease in CLI mode. Client messages {type:"input",data:string} or {type:"resize",cols:int,rows:int}. Server sends {type:"output",data:string} / {type:"exit",exitCode:number}. Process is not duplicated by reconnect; concurrent attaches during startup share one start. Each process emits terminal_start and a socket starting frame. A ready frame follows entry into the alternate screen or a five-second timeout. Before ready, output is live only. Reconnect replays up to 128 terminal_output events from the current process, never input. During startup the bridge handles primary DA queries. A switch to desktop hides shutdown output and tries Ctrl+C twice before SIGTERM and SIGKILL. Manual /exit remains visible. Output is coalesced (~16 ms) into terminal_output events. A CLI with no attached terminal stops after 10 min idle; at most 3 CLIs run at once (longest-idle detached one is stopped first, else CLI_LIMIT). Event and index writes are batched (~200 ms).
 
 ## Native Android channels
 MethodChannel `dev.claudecodego/native`; EventChannel `dev.claudecodego/events`. Methods:
@@ -50,3 +50,13 @@ Screenshot successful result: {base64:string,mimeType:"image/png",width?:int,hei
 Tap: {nodeId?:string,x?:number,y?:number}; swipe {x1,y1,x2,y2,durationMs?}; input {nodeId?:string,text:string}; key {key:"back"|"home"|"recents"|"notifications"}; open_app {packageName:string}; shell {command:string,channel:"root"|"shizuku",timeoutMs?:int}. Nodes have generation-bound IDs: old snapshots rejected.
 
 Bridge env: BRIDGE_TOKEN (required), BRIDGE_PORT=8765, BRIDGE_STATE_DIR, BRIDGE_WORKSPACE_ROOT (optional confinement), CLAUDE_EXECUTABLE, PHONE_RPC_URL=http://127.0.0.1:8766/rpc, PHONE_RPC_TOKEN. Shared Claude config via CLAUDE_CONFIG_DIR inherited. MCP config launched via absolute compiled phone-mcp path. Log stderr only, secrets scrubbed.
+
+## Session controls and diagnostics
+
+PermissionMode is one of default, acceptEdits, plan, auto or bypassPermissions. New and migrated sessions inherit the configured defaults. Changes emit session_updated followed by permission_mode or model_changed. The CLI reads these options at launch. ExitPlanMode approval applies mode before resolving the request. All resolved approvals emit approval_resolved.
+
+Desktop events include activity {status}, thinking_start {key}, thinking_delta {key,text}, thinking_end {key,text?}, generated_files {paths} and upstream_error {code,category,status,attempt,address,message,elapsedMs,time}. A final thinking_end with text replaces the streamed block. Hidden blocks contain no text. A failed result or error can include failure. Successful retries leave no error card.
+
+Authenticated GET /v1/diagnostics/requests returns {requests} with up to 50 newest-first records containing only time, path, status, elapsedMs and code. Status 0 means no HTTP response. An empty code indicates success.
+
+Android exposes outputStatus, requestStorage, syncOutput, openOutput, statFiles {paths}, openFile and shareFile {path}. Only /workspace and /output are accepted. openUrl accepts HTTP(S).

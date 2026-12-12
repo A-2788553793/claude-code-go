@@ -107,6 +107,8 @@ void main() {
       'credential': 'key',
       'model': 'claude-x',
       'permissionMode': 'default',
+      'localForward': true,
+      'confirmPhone': true,
     });
     final openAi = anthropic.copyWith(
       baseUrl: '',

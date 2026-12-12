@@ -14,6 +14,27 @@ class ManagedRuntimeStore(val base: File) {
     // Reuse the pre-bootstrap private home; upgrades do not strand existing profiles.
     val home = File(base.parentFile, "runtime").apply { mkdirs() }
     val workspace = File(home, "workspace").apply { mkdirs() }
+    val output = File(home,"output").apply { mkdirs() }
+    fun seedRules() {
+        val file = File(home,"claude/CLAUDE.md")
+        file.parentFile?.mkdirs()
+        if (Files.isSymbolicLink(file.toPath()) || Files.isSymbolicLink(file.parentFile!!.toPath())) return
+        val original = if (file.exists()) file.readText() else ""
+        val start = "<!-- claude-code-go:output -->"
+        val end = "<!-- /claude-code-go:output -->"
+        val rules = """$start
+Keep source code, dependencies and Git in /workspace. Put final deliverables in /output.
+Use standalone HTML with embedded styles, scripts and images. Link files as [name](/output/name).
+Tell the user to look in Download/Claude-code-go when export is available.
+开发和依赖保留在 /workspace，交付文件放到 /output，网页做成单文件。
+用 Markdown 链接引用文件，提示用户在支持导出时到 Download/Claude-code-go 查找。
+$end"""
+        val first = original.indexOf(start)
+        val last = original.indexOf(end, maxOf(0,first))
+        val next = if (first >= 0 && last > first) original.replaceRange(first,last+end.length,rules)
+            else original + (if (original.isEmpty()) "" else "\n") + rules + "\n"
+        if (next != original) atomicWrite(file,next)
+    }
     private val active = File(base, "active.json")
     fun recoverStaging(): Boolean {
         val leftovers = staging.listFiles().orEmpty()

@@ -11,6 +11,8 @@ import '../theme.dart';
 import '../workspace_controller.dart';
 import 'file_explorer.dart';
 import 'message_cards.dart';
+import 'session_controls.dart';
+import 'failure_card.dart';
 import 'onboarding.dart';
 import 'settings_screen.dart';
 import 'terminal_pane.dart';
@@ -121,7 +123,18 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                     if (c.session != null) _sessionHeader(),
                     if (c.busy) const LinearProgressIndicator(minHeight: 2),
                     Expanded(
-                      child: c.session == null
+                      child: c.switching != null
+                          ? Center(
+                              child: Text(
+                                tr(
+                                  context,
+                                  c.switching == SessionMode.desktop
+                                      ? 'Returning to graphical mode…'
+                                      : 'Starting CLI…',
+                                ),
+                              ),
+                            )
+                          : c.session == null
                           ? _welcome()
                           : c.session!.mode == SessionMode.cli
                           ? c.client != null &&
@@ -137,7 +150,26 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                                 : _offlineTerminal()
                           : _conversation(),
                     ),
-                    if (c.session?.mode == SessionMode.desktop) _composer(),
+                    if (c.session?.mode == SessionMode.cli)
+                      Padding(
+                        padding: const EdgeInsets.all(6),
+                        child: Text(
+                          tr(
+                            context,
+                            'Shift+Tab changes permissions. Use /model to switch models.',
+                          ),
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: GoColors.muted,
+                          ),
+                        ),
+                      ),
+                    if (c.session?.mode == SessionMode.desktop) ...[
+                      if (c.sending ||
+                          (c.connected && c.executionStatus == 'running'))
+                        _activity(),
+                      _composer(),
+                    ],
                   ],
                 ),
               ),
@@ -146,6 +178,23 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         );
       },
     );
+  }
+
+  Widget _activity() {
+    final timeline = c.timeline;
+    final failure = timeline?.failure;
+    final label = failure != null
+        ? tr(context, '{error} · retry {n}…', {
+            'error': failureTitle(context, failure),
+            'n': failure['attempt'],
+          })
+        : switch (timeline?.activity) {
+            'compacting' => tr(context, 'Compacting context…'),
+            'writing' => tr(context, 'Writing…'),
+            'thinking' || null => tr(context, 'Thinking…'),
+            final tool => tr(context, 'Running {tool}…', {'tool': tool}),
+          };
+    return ActivityLine(label: label, start: timeline?.started);
   }
 
   Widget _logo(double size) => Container(
@@ -339,7 +388,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    c.profile.model,
+                    c.session?.model ?? c.profile.model,
                     key: const ValueKey('sidebar-model'),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -619,6 +668,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             itemBuilder: (context, index) => MessageCard(
               key: ValueKey(entries[index].id),
               entry: entries[index],
+              controller: c,
+              settings: _settings,
               enabled: c.connected && !c.busy,
               onApproval: (allow, updatedInput) =>
                   c.approve(entries[index], allow, updatedInput: updatedInput),
@@ -699,23 +750,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                       ),
                       Row(
                         children: [
-                          const Icon(
-                            Icons.auto_awesome_outlined,
-                            size: 13,
-                            color: GoColors.amber,
-                          ),
-                          const SizedBox(width: 7),
-                          Expanded(
-                            child: Text(
-                              c.profile.model,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 10,
-                                color: GoColors.muted,
-                              ),
-                            ),
-                          ),
+                          Expanded(child: SessionControls(controller: c)),
                           if (c.executionStatus == 'running')
                             IconButton.filledTonal(
                               tooltip: tr(context, 'Interrupt execution'),
@@ -805,7 +840,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     unawaited(
       Navigator.of(context).push(
         MaterialPageRoute<void>(
-          builder: (_) => FileExplorer(client: c.client!, session: c.session!),
+          builder: (_) => FileExplorer(
+            controller: c,
+            client: c.client!,
+            session: c.session!,
+          ),
         ),
       ),
     );
