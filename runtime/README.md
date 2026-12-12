@@ -94,9 +94,9 @@ to be unreachable after service shutdown and checks same-port RPC restart. The
 pinned Termux PRoot ignores SIGTERM by default; our native build adds SIGTERM to
 its existing fatal-signal tracee cleanup with a precise, idempotent source patch
 that fails on upstream drift. This matches Android Process.destroy without
-relying on PID reflection or newer Android APIs. The build also reuses PRoot's
-existing legacy rename-to-renameat fallback when the kernel reports ENOSYS without
-a SIGSYS signal; other errors and renameat itself remain unchanged. A seven-case
+relying on PID reflection or newer Android APIs. On x86_64 the build translates legacy
+rename to renameat after PRoot has resolved both paths and saved the registers
+used for current-directory tracking. ARM64 retains the existing ENOSYS fallback. A seven-case
 rename probe runs in the bound workspace before Bridge starts, covering replacement,
 relative paths, preserved error behavior, symlinks and the current directory.
 It does not exercise low-storage

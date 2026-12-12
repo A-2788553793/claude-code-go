@@ -2,7 +2,7 @@ from __future__ import annotations
 import hashlib, io, json, os, pathlib, struct, sys, tarfile, tempfile, unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from buildlib import LOCK, check_digest, elf, extract, member_path, pack
-from native_build import patch_android_ashmem_string_header, patch_proot_termination, patch_proot_rename_enosys, verify_android_interpreter
+from native_build import patch_android_ashmem_string_header, patch_proot_termination, patch_proot_rename_enosys, patch_x86_64_rename, verify_android_interpreter
 
 class BuildTests(unittest.TestCase):
     def test_lock_pins_supported_architectures(self):
@@ -94,6 +94,32 @@ class BuildTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "PROOT_RENAME_PATCH_FAILED"):
                     patch_proot_rename_enosys(proot)
                 self.assertEqual(source.read_text(), original)
+
+    def test_x86_rename_preserves_translated_paths_and_rejects_source_drift(self):
+        with tempfile.TemporaryDirectory() as directory:
+            proot = pathlib.Path(directory)
+            source = proot / "src/syscall/syscall.c"
+            source.parent.mkdir(parents=True)
+            original = ('#include "syscall/syscall.h"\n'
+                        '\t\t\tstatus = translate_syscall_enter(tracee);\n'
+                        '\t\t\tsave_current_regs(tracee, MODIFIED);\n')
+            source.write_text(original)
+            patch_x86_64_rename(proot)
+            patched = source.read_text()
+            self.assertLess(patched.index("save_current_regs"), patched.index("set_sysnum"))
+            self.assertIn("status >= 0 && get_sysnum(tracee, ORIGINAL) == PR_rename", patched)
+            self.assertIn("get_sysnum(tracee, CURRENT) == PR_rename)", patched)
+            self.assertIn("set_sysnum(tracee, PR_renameat)", patched)
+            for fd, dest, src in [(1, 2, 1), (3, 4, 2)]:
+                self.assertIn(f"SYSARG_{fd}, AT_FDCWD", patched)
+                self.assertIn(f"SYSARG_{dest}, peek_reg(tracee, MODIFIED, SYSARG_{src})", patched)
+            patch_x86_64_rename(proot)
+            self.assertEqual(source.read_text(), patched)
+            for bad in ("", original * 2, original + "PR_renameat"):
+                source.write_text(bad)
+                with self.assertRaisesRegex(RuntimeError, "PROOT_X86_RENAME_PATCH_FAILED"):
+                    patch_x86_64_rename(proot)
+                self.assertEqual(source.read_text(), bad)
 
     def test_checksum_rejects_changed_bytes(self):
         with tempfile.TemporaryDirectory() as directory:
